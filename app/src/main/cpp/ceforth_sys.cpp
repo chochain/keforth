@@ -1,287 +1,457 @@
 ///
 /// @file
-/// @brief eForth - System dependent functions
+/// @brief eForth - System dependent functions (C-Style Optimization)
 ///
-///====================================================================
-///
-/// utilize C++ standard template libraries for core IO functions only
-/// Note:
-///   * we use STL for its convinence, but
-///   * if it takes too much memory for target MCU,
-///   * these functions can be replaced with our own implementation
-///
-#include <iomanip>                         /// setbase, setw, setfill
-#include <sstream>                         /// iostream, stringstream
+#include <cstdio>                             /// snprintf, sprintf, printf
+#include <cstring>                            /// strlen, strcmp, strchr
+#include <cstdarg>                            /// va_list, va_start, va_end
 #include "ceforth.h"
 
-istringstream     fin;                     ///< forth_in
-ostringstream     fout;                    ///< forth_out
-void (*fout_cb)(int, const char*);         ///< forth output callback function (see ENDL macro)
-int    load_dp    = 0;
+#if !(ARDUINO || ESP32) && !defined(_WIN32) && !defined(_WIN64)
+#include <poll.h>                             /// poll
+#include <unistd.h>                           /// read
+#endif // !(ARDUINO || ESP32) && !defined(_WIN32) && !defined(_WIN64)
+///
+///> Console input/output primitives (platform dependent)
+///
+///  io_rx_ready()  a byte can be read now (never blocks)
+///  io_rx_get()    next byte, or -1 if none (never blocks on POSIX/Arduino)
+///  io_rx_eof()    input has ended (Ctrl-D, closed pipe); always false on a device
+///  io_tx_free()   bytes that can be written without waiting
+///
+#if (ARDUINO || ESP32)
+bool io_rx_ready()  { return Serial.available() > 0; }
+int  io_rx_get()    { return Serial.read(); }
+bool io_rx_eof()    { return false; }
+int  io_tx_free()   { return Serial.availableForWrite(); }
 
-extern Code        prim[];                 ///< primitives
-extern List<Code*> dict;                   ///< dictionary
-extern List<U8>    pmem;                   ///< parameter memory (for colon definitions)
-extern U8          *MEM0;                  ///< base of parameter memory block
+#elif defined(_WIN32) || defined(_WIN64)      // no poll(): main.cpp falls back to blocking getline
+bool io_rx_ready()  { /* select() on fd 0, zero timeout */ return false; }
+int  io_rx_get()    { return getchar(); }
+bool io_rx_eof()    { return false; }
+int  io_tx_free()   { return 1 << 20; }
 
-#define TOS       (vm.tos)                 /**< Top of stack                            */
+#else // POSIX desktop: (poll fd 0 directly, no stdio buffering)
+#if USE_PTHREAD
+static  MUTEX       _rx_mtx;
+#define IO_GUARD    lock_guard<mutex> _grd_(_rx_mtx)
+#else // !USE_PTHREAD
+#define IO_GUARD
+#endif // USE_PTHREAD
+
+static int   _rx  = -1;                       ///< one-byte lookahead
+static bool  _eof = false;                    ///< end of input seen
+static bool _io_rx_ready() {                  ///< locked internal
+    if (_rx >= 0) return true;
+    if (_eof)     return false;
+    struct pollfd p = { 0, POLLIN, 0 };
+    if (poll(&p, 1, 0) <= 0) return false;    /// * nothing waiting
+    unsigned char c;
+    ssize_t r = read(0, &c, 1);
+    if (r == 0) _eof = true;                  /// * Ctrl-D or end of pipe
+    if (r != 1) return false;
+    _rx = c;
+    return true;
+}
+bool io_rx_ready()  { IO_GUARD; return _io_rx_ready(); }
+int  io_rx_get()    { IO_GUARD; if (!_io_rx_ready()) return -1; int c = _rx; _rx = -1; return c; }
+bool io_rx_eof()    { IO_GUARD; return _eof; }
+int  io_tx_free()   { return 1 << 20; }       /// * stdout never blocks us
+#endif // (ARDUINO || ESP32)
+
+// ==================== STREAM REPLACEMENTS ====================
+static const char *tib = nullptr;             ///< Replaces istringstream (Tracks remaining input)
+static char *tob = nullptr;                   ///< Cursor for continuous appending
+static char obuf[E4_OBUF_SZ];                 ///< Replaces ostringstream (Scratch formatting buffer)
+
+void (*fout_cb)(int, const char*) = nullptr;  ///< forth output callback function
+
+/// Clear and flush the custom output buffer layout straight down to the callback
+static void fout_flush(char post='\0') {
+    if (tob == obuf) return;
+    
+    if (post) *tob++ = post;
+    *tob = '\0';                              /// Null-terminate
+    int n = strlen(obuf);                     ///< output buf length
+    while (io_tx_free() < n) yield();         /// wait for UART drains
+    if (fout_cb) fout_cb(n, obuf);            /// callback
+    tob = obuf;                               /// Reset pointer position
+}
+
+/// Appends formatted data onto our string block safely
+static void fout(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    int sz0 = E4_OBUF_SZ - (tob - obuf) - 1;
+    if (sz0 > 0) {
+        int sz = vsnprintf(tob, sz0, fmt, args);
+        if (sz > 0) tob += (sz < sz0) ? sz : sz0;
+    }
+    va_end(args);
+}
+
+static const char* _format(DU v, int b, char* buf, int max, int w, char fill=' ') {
+    int  dec = (b == 10);
+    bool is_neg = (dec && v < 0);
+    U32  n   = is_neg ? UINT(-v) : UINT(v);
+
+    int i    = max - 1;
+    buf[i]   = '\0';                        /// zero terminate
+    
+    do {                                    /// fill digits
+        U8 d = (U8)(n % b);
+        n /= b;
+        buf[--i] = (d > 9) ? ((d - 10) + 'a') : (d + '0');
+    } while (n && i > 0);
+    
+    if (fill == '0') {
+        int fw = max - w;                   /// fill width
+        if (is_neg  && fw < 1) fw = 1;
+        if (!is_neg && fw < 0) fw = 0;
+
+        while (i > fw) buf[--i] = '0';      /// pad leading zeros
+        if (is_neg) buf[--i] = '-';         /// prefix negative sign
+    } 
+    else if (is_neg) {
+        if (i > 0) buf[--i] = '-';
+    }
+    return &buf[i];
+}
+/// =============================================================
 #define SS        (vm.ss)                  /**< parameter stack (per task)              */
 #define RS        (vm.rs)                  /**< return stack (per task)                 */
 #define MEM(a)    (MEM0 + (IU)UINT(a))     /**< pointer to address fetched from pmem    */
-#define DICT(w)   (IS_PRIM(w) ? &prim[w & ~EXT_FLAG] : dict[w])
 #define TONAME(w) (dict[w]->pfa - STRLEN(dict[w]->name))
 
 ///====================================================================
 ///
-///> IO initialization functions
-///
-void fin_setup(const char *line) {
-    fout.str("");                        /// * clean output buffer
-    fin.clear();                         /// * clear input stream error bit if any
-    fin.str(line);                       /// * reload user command into input stream
-}
-void fout_setup(void (*hook)(int, const char*)) {
-    auto cb = [](int, const char *rst) { printf("%s", rst); };
-    fout_cb = hook ? hook : cb;          ///< serial output hook up
-}
-///====================================================================
-///
-///> Serial Terminal input
-///
-#if _WIN32 || _WIN64
-#include <conio.h>         // getchar
-char qkey() {
-    char c = _kbhit() ? _getche() : '\0';
-    switch (c) {
-    case 0x8:
-    case 0x7f: putchar(' ');  putchar(c); break;
-    case '\r': putchar('\n'); break;
-    }
-    return c;
-}
-
-#else // !_WIN32 || _WIN64
-#include <termios.h>       // tcgetattr
-#include <unistd.h>        // read (low-level)
-char qkey() {                                 ///< get one unbuffered char with timeout
-    struct termios t0, t1;
-
-    fflush(stdout);                           /// * flush output buffer before wait
-    tcgetattr(STDIN_FILENO, &t0);             /// * backup stdin attributes
-    t1 = t0;
-    t1.c_lflag &= ~(ICANON | ECHO);           /// * non-buffered, and echo
-    t1.c_cc[VMIN]  = 0;                       /// * capture 0 or more char
-    t1.c_cc[VTIME] = 0;                       /// * 0: no wait, 1:timeout on 0.1 second (returns '\0')
-    tcsetattr(STDIN_FILENO, TCSANOW, &t1);    /// * set to non-buffered
-
-    char c;
-    int n = read(STDIN_FILENO, &c, 1);        /// * fetch one char from given input file
-
-    tcsetattr(STDIN_FILENO, TCSANOW, &t0);    /// * restore stdin attributes
-
-    return n ? c : '\0';
-}
-#endif // _WIN32 || _WIN64
-///====================================================================
-///
 ///> IO functions
 ///
-const char *scan(char c) {
-    static string pad;                   ///< temp storage
-    getline(fin, pad, c);                ///< scan fin for char c
-    return pad.c_str();                  ///< return found string
-}
-const char *word() {                     ///< get next idiom
-    static string tmp;                   ///< temp string holder
-    if (!fetch(tmp)) tmp.clear();        /// * input buffer exhausted?
-    return tmp.c_str();
-}
-int  fetch(string &idiom) { return !(fin >> idiom)==0; }
-char key() { return word()[0]; }
-void load(VM &vm, const char* fn) {
-    load_dp++;                           /// * increment depth counter
-    RS.push(vm.ip);                      /// * save context
-    RS.push(vm.state);
-    vm.state = NEST;                     /// * +recursive
-    forth_include(fn);                   /// * include file
-    vm.state = static_cast<vm_state>(RS.pop());
-    vm.ip   = UINT(RS.pop());            /// * context restored
-    --load_dp;                           /// * decrement depth counter
+void fin_setup(const char *line) {
+    obuf[0] = '\0';                       /// * clean output buffer safely
+    tob = obuf;
+    tib = line;                           /// * reload pointer reference directly
 }
 
-void spaces(int n) { for (int i = 0; i < n; i++) fout << " "; }
-void dot(io_op op, DU v) {
+void fout_setup(void (*hook)(int, const char*)) {
+#if (ARDUINO || ESP32)
+    auto cb = [](int n, const char *rst) { Serial.write((const uint8_t*)rst, n); };
+#else  // !(ARDUINO || ESP32)
+    auto cb = [](int, const char *rst) { printf("%s", rst); };
+#endif // (ARDUINO || ESP32)
+    fout_cb = hook ? hook : cb;           ///< serial output hook up
+}
+///
+///> per-VM input swap: tib/obuf stay global, the engine lock makes that safe
+///
+#if DO_MULTITASK && !USE_PTHREAD
+void io_attach(VM &vm) {
+    if (!tob) { obuf[0] = '\0'; tob = obuf; }
+    tib = vm.tib;
+}
+void io_detach(VM &vm) {
+    vm.tib = tib;
+    fout_flush();
+    tib = nullptr;
+}
+void fin_drop() { tib = nullptr; }
+#else  // DO_MULTITASK && !USE_PTHREAD
+void io_attach(VM &) {}
+void io_detach(VM &) {}
+void fin_drop() { tib = nullptr; }
+#endif // DO_MULTITASK && !USE_PTHREAD
+///
+///> one scheduling round for the host loop, called when no input is waiting
+///  Cooperative tasker only (DO_MULTITASK && !USE_PTHREAD); otherwise a no-op.
+///  @return false if any task ran
+///
+bool handle_idle() {
+#if DO_MULTITASK && !USE_PTHREAD
+    if (!tob) return false;              /// * before the first line no task can exist
+    if (!forth_lock(0)) return true;     /// * a session slice owns the engine: not idle
+    fout_setup(nullptr);                 /// * free-running tasks print to the serial console
+    tib = nullptr;                       /// * the last line's buffer is gone; tasks must not parse it
+    bool ran = task_pause();             /// * each NEST task runs to its next pause or end
+    fout_flush();                        /// * their output goes out now, not on the next line
+    forth_unlock();
+    return ran;
+#else  // (DO_MULTITASK && !USE_PTHREAD)
+    return false;
+#endif // (DO_MULTITASK && !USE_PTHREAD)
+}
+
+const char *scan(char c, char *buf, int max) {
+    if (!tib || *tib == '\0') { buf[0] = '\0'; return buf; }
+
+    const char *next = strchr(tib, c);
+    if (next) {
+        size_t len = next - tib;
+        if (len >= (size_t)max) len = max - 1;
+        strncpy(buf, tib, len);
+        buf[len] = '\0';
+        tib = next + 1; 
+    }
+    else {
+        strncpy(buf, tib, max - 1);
+        buf[max - 1] = '\0';
+        tib += strlen(tib); 
+    }
+    return buf;
+}
+
+int fetch(char *buf, int max) {
+    if (!tib) return 0;
+    
+    while (*tib == ' ' || *tib == '\t' || *tib == '\r' || *tib == '\n') {
+        tib++;
+    }
+    if (*tib == '\0') return 0;
+
+    int idx = 0;
+    while (*tib != '\0' && *tib != ' ' && *tib != '\t' && 
+           *tib != '\r' && *tib != '\n' && idx < max - 1) {
+        buf[idx++] = *tib++;
+    }
+    buf[idx] = '\0';
+    return (idx > 0);
+}
+
+const char *word(char *buf, int max) {    ///< get next idiom
+    if (!fetch(buf, max)) buf[0] = '\0';
+    return buf;
+}
+
+void spaces(int n) { for (int i = 0; i < n; i++) fout(" "); }
+void dot(io_op op, DU v, int base) {
     switch (op) {
-    case RDX:   fout << setbase(UINT(v));               break;
-    case CR:    fout << ENDL;                           break;
-    case DOT:   fout << v << " ";                       break;
-    case UDOT:  fout << static_cast<U32>(v) << " ";     break;
-    case EMIT:  { char b = (char)UINT(v); fout << b; }  break;
-    case SPCS:  spaces(UINT(v));                        break;
-    default:    fout << "unknown io_op=" << op << ENDL; break;
+    case CR:    fout_flush('\n'); break; 
+    case DOT: {
+        char tmp[66];
+        const char *vstr = _format(v, base, tmp, sizeof(tmp), 0);
+        fout("%s ", vstr);
+    } break;
+    case UDOT: {
+        char tmp[66];
+        const char *vstr = _format(static_cast<U32>(v), base, tmp, sizeof(tmp), 0);
+        fout("%s ", vstr);
+    } break;
+    case EMIT:  { char b = (char)UINT(v); fout("%c", b); } break;
+    case SPCS:  spaces(UINT(v));                           break;
+    default:    fout("unknown io_op=%d\n", op);            break;
     }
 }
-void dotr(int w, DU v, int b, bool u) {
-    fout << setbase(b) << setw(w)
-         << (u ? static_cast<U32>(v) : v);
+
+void dotr(int w, DU v, int base, bool u) {
+    char tmp[66];
+    // Pass width and current fill state down to the radix helper
+    char *vstr = (char*)_format(v, base, tmp, sizeof(tmp), w);
+    int  len   = (int)strlen(vstr);
+    
+    // If the string is shorter than 'w', it means we used space padding (' ')
+    if (w > len) {
+        int spcs = w - len;
+        for (int i = 0; i < spcs; i++) fout(" ");
+    }
+    fout("%s", vstr);
 }
+
 void pstr(const char *str, io_op op) {
-    fout << str;
-    if (op==CR) { fout << ENDL; }
+    fout("%s", str);
+    if (op == CR) fout_flush('\n');
 }
+
 ///====================================================================
 ///
 ///> Debug functions
 ///
-int pfa2didx(IU ix) {                          ///> reverse lookup
-    if (IS_PRIM(ix)) return (int)ix;           ///> primitives
-    IU pfa = ix & ~EXT_FLAG;                   ///< pfa (mask colon word)
-    for (int i = dict.idx - 1; i > 0; --i) {
-        Code *c = dict[i];
-        if (pfa == (IS_UDF(i) ? c->pfa : c->xtoff())) return i;
+/// Token <-> pointer helpers (cells in pmem hold 32-bit tokens of real addresses)
+///   primitive : token of its function address (lambda in g_rom)
+///   colon word: token of its body address in pmem, compiled as [_:][body token]
+///   branches  : token of the target address in pmem
+///
+#define PTR(t)  ((const IU*)(Code::XT0 | (UFP)(IU)(t)))    /**< token => address                */
+#define OFF(p)  ((IU)((const U8*)(p) - MEM0))              /**< address => offset in pmem       */
+#define TOK(p)  (Code::Token((void*)(p)))
+
+const Code *tok2code(IU tok) {                               ///< reverse lookup, same order as find()
+    for (int i = dict.idx - 1; i >= 0; --i) {                /// * user words first, newest first
+        if (TOK(dict[i]->xt) == tok) return dict[i];
     }
-    return 0;                                  /// * not found
+    for (int i = g_romsz - 1; i > 0; --i) {                 /// * then built-ins, skipping dict[0] "nop"
+        if (TOK(g_rom[i].xt) == tok) return &g_rom[i];
+    }
+    return nullptr;
 }
-int  pfa2nvar(IU pfa) {
-    IU  w  = *(IU*)MEM(pfa);
-    if (w != VAR && w != VBRAN) return 0;
-    
-    IU  i0 = pfa2didx(pfa | EXT_FLAG);
-    if (!i0) return 0;
-    IU  p1 = (i0+1) < dict.idx ? TONAME(i0+1) : pmem.idx;
-    int n  = p1 - pfa - sizeof(IU) * (w==VAR ? 1 : 2);    ///> CC: calc # of elements
-    return n;
+static const U8 *word_end(IU pfa) {                         ///< end of a colon word's parameter area
+    for (int i = dict.idx - 1; i >= 0; --i) {
+        if (TOK(dict[i]->xt) != pfa) continue;
+        return (i + 1 < dict.idx)
+            ? (const U8*)dict[i + 1]->name                  /// * next word's name field
+            : (const U8*)&pmem[pmem.idx];                   /// * or end of pmem
+    }
+    return (const U8*)&pmem[pmem.idx];
 }
-void to_s(IU w, U8 *ip, int base) {
+static int nvar_cells(const U8 *end, const IU *data) {     ///< # of DU cells from data to end of word
+    int bytes = (int)(end - (const U8*)data);
+    return bytes > 0 ? bytes / (int)sizeof(DU) : 0;
+}
+///
+/// How to decode the cells that follow an opcode (everything else is a plain, operand-less primitive)
+///
+typedef enum { NOP, ENTER, EXIT, LIT, VAR, VBRAN, STR, DOTQ, BRAN } see_op;
+static const struct { const char *name; see_op op; } SEE_OP[] = {
+    { "_:",    ENTER },                     ///< [_:][body token]
+    { "_;",    EXIT  },                     ///< end of word
+    { "_lit",  LIT   },                     ///< [_lit][value]
+    { "_var",  VAR   },                     ///< [_var][data...]
+    { "_vbran",VBRAN },                     ///< [vbran][does> token][data...]
+    { "_str",  STR   },                     ///< [_str][len16, chars, 0, pad]
+    { "_dotq", DOTQ  },                     ///< [_dotq][len16, chars, 0, pad]
+    { "_bran", BRAN  }, { "_0bran", BRAN }, ///< [op][target token]
+    { "_next", BRAN  }, { "_loop",  BRAN },
+};
+static see_op get_op(const Code *c) {
+    for (const auto &o : SEE_OP) {
+        if (!strcmp(c->name, o.name)) return o.op;
+    }
+    return NOP;
+}
+
+void see(IU pfa, int base) {                                ///< disassemble a colon word
+    const IU *ip = PTR(pfa);                                ///< body address from token
+    const U8 *wend = word_end(pfa);                         ///< end of this word's pmem
+    bool done = false;
+    char tmp[66];
+    auto num = [&](DU v) { return _format(v, base, tmp, sizeof(tmp), 0); };
+
+    for (int guard = 0; guard < 256 && !done; guard++) {    ///> guard against a runaway
+        IU tok = *ip;
+        const Code *c = tok2code(tok);
+        fout("  ");
 #if CC_DEBUG
-    fout << setbase(16) << "( ";
-    fout << setfill('0') << setw(4) << (ip - MEM0);       ///> addr
-    fout << '[' << setfill(' ') << setw(4) << w << ']';   ///> word ref
-    fout << " ) " << setbase(base);
+        fout("( %04x ) ", OFF(ip));
 #endif // CC_DEBUG
-    
-    ip += sizeof(IU);                   ///> calculate next ip
-    switch (w) {
-    case LIT:  fout << *(DU*)ip << " ( lit )";      break;
-    case STR:  fout << "s\" " << (char*)ip << '"';  break;
-    case DOTQ: fout << ".\" " << (char*)ip << '"';  break;
-    case VAR:
-    case VBRAN: {
-        int n  = pfa2nvar(UINT(ip - MEM0 - sizeof(IU)));
-        IU  ix = (IU)(ip - MEM0 + (w==VAR ? 0 : sizeof(IU)));
-        for (int i = 0, a=DALIGN(ix); i < n; i+=sizeof(DU)) {
-            fout << *(DU*)MEM(a + i) << ' ';
+        if (!c) {                                           /// * not an opcode we know
+            fout("?? %08x", tok);
+            fout_flush('\n');
+            done = true;
+            break;
         }
-    }                                   /// no break, fall through
-    default:
-        Code *c = DICT(w);
-        fout << c->name; break;
-    }
-    switch (w) {
-    case NEXT: case LOOP:
-    case BRAN: case ZBRAN: case VBRAN:  ///> display jmp target
-        fout << " $" << setbase(16)
-             << setfill('0') << setw(4) << *(IU*)ip;
-        break;
-    default: /* do nothing */ break;
-    }
-    fout << setfill(' ') << setw(-1);   ///> restore output format settings
-}
-void see(IU pfa, int base) {
-    U8 *ip = MEM(pfa);                  ///< memory pointer
-    while (true) {
-        IU w = pfa2didx(*(IU*)ip);      ///< fetch word index by pfa
-        if (!w) break;                  ///> loop guard
-        
-        fout << ENDL; fout << "  ";     /// * indent
-        to_s(w, ip, base);              /// * display opcode
-        if (w==EXIT || w==VAR) return;  /// * end of word
-        
-        ip += sizeof(IU);               ///> advance ip (next opcode)
-        switch (w) {                    ///> extra bytes to skip
-        case LIT:   ip += sizeof(DU);                    break; /// alignment?
-        case STR:   case DOTQ:  ip += STRLEN((char*)ip); break;
-        case BRAN:  case ZBRAN:
-        case NEXT:  case LOOP:  ip += sizeof(IU);        break;
-        case VBRAN: ip = MEM(*(IU*)ip);                  break;
+        const IU *nx  = ip + 1;                             ///< next cell (after opcode)
+        bool      end = false;
+
+        switch (get_op(c)) {
+        case ENTER: {
+            const Code *w = tok2code(*nx++);
+            fout("%s", w ? w->name : "?");
+        } break;
+        case EXIT:  fout(";"); end = true;                     break;
+        case LIT: {
+            fout("%s ( lit )", num(*(const DU*)nx));
+            nx += sizeof(DU) / sizeof(IU);                  /// * same advance as _lit
+        } break;
+        case VAR:
+        case VBRAN: {
+            bool is_var = get_op(c) == VAR;
+            fout("%s", c->name);
+            if (!is_var && *nx) fout(" does> $%04x", OFF(PTR(*nx)));
+            if (!is_var) nx++;                              /// * skip does> cell
+            const DU *d = (const DU*)nx;
+            int n = nvar_cells(wend, nx);
+            for (int i = 0; i < n; i++) fout(" %s", num(d[i]));
+            end = true;                                     /// * data ends the word
+        } break;
+        case STR:
+        case DOTQ: {
+            U16 len = *(const U16*)nx;
+            fout(get_op(c) == STR
+                 ? "s\" %s\"" : ".\" %s\"", (const char*)nx + sizeof(U16));
+            nx = (const IU*)((const U8*)nx + ALIGN(sizeof(U16) + len + 1));
+        } break;
+        case BRAN: fout("%s $%04x", c->name, OFF(PTR(*nx++))); break;
+        default:   fout("%s", c->name);                        break;
         }
+        fout_flush('\n');
+        if (end) { done = true; break; }
+        ip = nx;
     }
+    if (!done) { fout("  ..."); fout_flush('\n'); }       /// * listing was truncated
 }
-void words(int base) {
-    const int WIDTH = 40;
-    int sz = 0;
-    fout << setbase(10);
-    for (int i=0; i<dict.idx; i++) {
-        const char *nm = dict[i]->name;
-        const int  len = (int)strlen(nm);
+
+void words() {
+    const int WIDTH = 56;
+    auto blip = [](int &sz, int i, const Code &c) {
+        const char *nm = c.name;
+        const int  len = strlen(nm);
 #if CC_DEBUG > 1
         if (nm[0]) {
 #else  //  CC_DEBUG > 1
         if (nm[len-1] != ' ') {
 #endif // CC_DEBUG > 1
             sz += len + 2;
-            fout << "  " << nm;
+            fout("  %s", nm);
         }
         if (sz > WIDTH) {
             sz = 0;
-            fout << ENDL;
-            yield();
+            fout_flush('\n');
         }
-    }
-    fout << setbase(base) << ENDL;
-}
-void ss_dump(VM &vm, bool forced) {
-    if (load_dp) return;                  /// * skip when including file
-#if DO_WASM    
-    if (!forced) { fout << "ok" << ENDL; return; }
-#endif // DO_WASM
-    static char buf[34];                  ///< static buffer
-    auto rdx = [](DU v, int b) {          ///< display v by radix
-#if USE_FLOAT
-        DU t, f = modf(v, &t);            ///< integral, fraction
-        if (ABS(f) > DU_EPS) {
-            sprintf(buf, "%0.6g", v);
-            return buf;
-        }
-#endif // USE_FLOAT
-        int i = 33;  buf[i]='\0';         /// * C++ can do only base=8,10,16
-        int dec = b==10;
-        U32 n   = dec ? UINT(ABS(v)) : UINT(v);  ///< handle negative
-        do {                              ///> digit-by-digit
-            int d = MOD(n,b);  n /= b;
-            buf[--i] = d > 9 ? 'a'+(d-10) : '0'+d;
-        } while (n && i);
-        if (dec && v < DU0) buf[--i]='-';
-        return &buf[i];
     };
-    SS.push(TOS);
+    int sz = 0;
+    for (int i = 0; i < g_romsz;  ++i) blip(sz, i, g_rom[i]);
+    for (int i = 0; i < dict.idx; ++i) blip(sz, i, *dict[i]);
+    fout_flush('\n');
+}
+
+static int load_dp = 0;
+void load(VM &vm, const char* fn) {
+    load_dp++;                           /// * increment depth counter
+    RS.push(*vm.ip);                     /// * save context
+    RS.push(vm.state);
+    vm.state = QUERY;                    /// * nested outer loop parses fresh lines
+    forth_include(fn);                   /// * include file
+    vm.state = static_cast<vm_state>(RS.pop());
+    *vm.ip   = UINT(RS.pop());           /// * context restored
+    --load_dp;                           /// * decrement depth counter
+}
+
+void ss_dump(VM &vm) {
+    if (load_dp) return;                 /// * skip when including file
+    
     for (int i=0; i<SS.idx; i++) {
-        fout << rdx(SS[i], *MEM(vm.base)) << ' ';
+        char tmp[66];
+        fout("%s ", _format(SS[i], *MEM(vm.base), tmp, sizeof(tmp), 0));
     }
-    TOS = SS.pop();
-    fout << "ok " << FLUSH;
-    dict_dump(10);
+    fout_flush();
 }
 void mem_dump(U32 p0, IU sz, int base) {
-    fout << setbase(16) << setfill('0');
-    for (int i=ALIGN16(p0); i<=ALIGN16(p0+sz); i+=16) {
-        fout << setw(4) << i << ": ";
+    auto spc = [](int j) { return j % 4 == 3 ? " " : ""; };
+    for (IU i=p0 & ~15; i<=(p0+sz); i+=16) {
+        fout("%08zx %04x: ", (UFP)&pmem[i], i);
         for (int j=0; j<16; j++) {
             U8 c = pmem[i+j];
-            fout << setw(2) << (int)c << (MOD(j,4)==3 ? " " : "");
+            fout("%02x%s", (int)c, spc(j));
         }
-        fout << ENDL;
-        fout << "      ";
-        for (int j=0; j<16; j++) {   // print and advance to next byte
+        fout(" ");
+        for (int j=0; j<16; j++) {
             U8 c = pmem[i+j] & 0x7f;
-            fout << (char)((c==0x7f||c<0x20) ? '_' : c)
-                 << (MOD(j,4)==3 ? "  " : " ");
+            fout("%c", ((c==0x7f||c<0x20) ? '.' : c));
         }
-        fout << ENDL;
+        fout_flush('\n');
         yield();
     }
-    fout << setbase(base) << setfill(' ');
 }
+
+void dict_dump() {
+    auto blip = [](int i, const Code &c) {
+        fout("%03d> xt=%p, attr=%x, xtoff=%08zx %s\n",
+             i, c.xt, (c.attr & 0x3), (UFP)c.xt & 0xFFFFFFFF, c.name);
+        fout_flush();
+    };
+    fout("XT0=%zx\n", Code::XT0);
+    for (int i=0; i < g_romsz; i++)  blip(i, g_rom[i]);
+    for (int i=0; i < dict.idx; i++) blip(i, *dict[i]);
+}
+
 #if SIM_TIMER_INTR
 #include <atomic>
 #include <map>
@@ -293,101 +463,51 @@ void isr_dump() {
     }
 }
 #endif // SIM_TIMER_INTR
+
 ///====================================================================
 ///
-///> System statistics - for heap, stack, external memory debugging
+///> LVGL / Native Web Formatter API
 ///
-void dict_dump(int base) {
-#if ANDROID    
-     ALOG("XT0=%x", Code::XT0);
-     for (int i=0; i<dict.idx; i++) {
-         Code *c = dict[i];
-         ALOG("dict[%d]%x nm=%x xt=%x at=%x %s",
-              i, (UFP)c, (UFP)c->name, (UFP)(c->xt), c->attr, c->name);
-     }
-#else   // !ANDROID
-    fout << setbase(16) << setfill('0') << "XT0=" << Code::XT0 << ENDL;
-    for (int i=0; i<dict.idx; i++) {
-        Code *c = dict[i];
-        fout << setfill('0') << setw(3) << i
-             << "> name=" << setw(8) << (UFP)c->name
-             << ", xt="   << setw(8) << (UFP)c->xt
-             << ", attr=" << (c->attr & 0x3)
-             << ", xtoff="<< setw(4) << (IS_UDF(i) ? c->pfa : c->xtoff())
-             << " "       << c->name << ENDL;
-    }
-    fout << setbase(base) << setfill(' ') << setw(-1);
-#endif  // ANDROID
-}
-///====================================================================
-///> Javascript/WASM interface
-///
-#if __ANDROID__ || DO_WASM
-#define POP() ({ DU n=TOS; TOS=SS.pop(); n; })
-#if DO_WASM
-EM_JS(void, js_call, (const char *ops), {
-        const req = UTF8ToString(ops).split(/\\s+/);
-        const wa  = wasmExports;
-        const mem = wa.vm_mem();
-        let msg = [], tfr = [];
-        for (let i=0, n=req.length; i < n; i++) {
-            if (req[i]=='p') {
-                const a = new Float32Array(     ///< create a buffer ref
-                    wa.memory.buffer,           /// * WASM ArrayBuffer
-                    mem + (req[i+1]|0),         /// * pointer address
-                    req[i+2]|0                  /// * length
-                );
-                i += 2;                         /// *  skip over addr, len
-                const t = new Float64Array(a);  ///< create a transferable
-                msg.push(t);                    /// * which speeds postMessage
-                tfr.push(t.buffer);             /// * from 20ms => 5ms
-            }
-            else msg.push(req[i]);
-        }
-        msg.push(Date.now());                   /// * t0 anchor for performance check
-        postMessage(['js', msg], tfr);
-});
-#else  // !DO_WASM
-extern void js_call(const char *ops);
-#endif // DO_WASM
-///
-///> JNI calling, before passing to main::js_call or WASM
-///
-///  String substitude similar to printf
-///    %d - integer
-///    %f - float
-///    %x - hex
-///    %s - string
-///    %p - pointer (memory block)
-///
+#if 0
+/// *note see ceforth_sys#_format
+extern "C" { void js_call(const char *ops); }
 void native_api(VM &vm) {                  ///> ( n addr u -- )
-    static stringstream n;                 ///< string processor
-    static string       pad;               ///< tmp storage
-    auto t2s = [&vm](char c) {             ///< template to string
-        n.str("");                         /// * clear stream
-        switch (c) {
-        case 'd': n << UINT(POP());                break;
-        case 'f': n << (DU)POP();                  break;
-        case 'x': n << "0x" << hex << UINT(POP()); break;
-        case 's': POP(); n << (char*)MEM(POP());   break;  /// also handles raw stream
-        case 'p':
-            n << "p " << UINT(POP());
-            n << ' '  << UINT(POP());              break;
-        default : n << c << '?';                   break;
-        }
-        return n.str();
-    };
     POP();                                 /// * strlen, not used
-    pad.clear();                           /// * init pad
-    pad.append((char*)MEM(POP()));         /// * copy string on stack
-    for (size_t i=pad.find_last_of('%');   ///> find % from back
-         i!=string::npos;                  /// * until not found
-         i=pad.find_last_of('%',i?i-1:0)) {
-        if (i && pad[i-1]=='%') {          /// * double %%
-            pad.replace(--i,1,"");         /// * drop one %
+    char fmt_template = (char)MEM(POP());
+    char pad[512];                         /// Fixed: Correctly sized buffer for parameter translation
+    strncpy(pad, fmt_template, sizeof(pad)-1);
+    pad[sizeof(pad)-1] = '\0';
+    for (int i = (int)strlen(pad) - 2; i >= 0; i--) {
+        if (pad[i] == '%') {
+            char type_char = pad[i + 1];
+            char tmp[256] = {0};           /// Fixed: Clean character array allocation block
+            switch (type_char) {
+            case 'd': snprintf(tmp, sizeof(tmp), "%d", (int)UINT(POP())); break;
+            case 'f': snprintf(tmp, sizeof(tmp), "%g", (double)(DU)POP()); break;
+            case 'x': snprintf(tmp, sizeof(tmp), "0x%x", (unsigned int)UINT(POP())); break;
+            case 's': {POP();snprintf(tmp, sizeof(tmp), "%s", (char*)MEM(POP()));} break;
+            case 'p': {
+                unsigned int len = (unsigned int)UINT(POP());
+                unsigned int addr = (unsigned int)UINT(POP());
+                snprintf(tmp, sizeof(tmp), "p %u %u", addr, len);
+            } break;
+            case '%':
+                tmp[0] = '%';
+                tmp[1] = '\0';
+                memmove(&pad[i+1], &pad[i+2], strlen(&pad[i+2])+1);
+                break;
+            default:
+                snprintf(tmp, sizeof(tmp), "%c?", type_char); break;
+            }
+            size_t orig_len = strlen(pad);
+            size_t insert_len = strlen(tmp);
+            if (orig_len - 2 + insert_len < sizeof(pad) - 1) {
+                memmove(&pad[i + insert_len], &pad[i + 2], strlen(&pad[i + 2]) + 1);
+                memcpy(&pad[i], tmp, insert_len);
+            }
         }
-        else pad.replace(i, 2, t2s(pad[i+1]));
     }
-    js_call(pad.c_str());                  /// * call Emscripten js function
+    js_call(pad);
 }
-#endif // __ANDROID__ || DO_WASM
+#endif // LVGL
+
