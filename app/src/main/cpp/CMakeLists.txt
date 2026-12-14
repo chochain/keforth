@@ -31,6 +31,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
         ceforth.cpp
         ceforth_sys.cpp
         ceforth_task.cpp
+        ceforth_coop.cpp
         sensor.cpp
 )
 
