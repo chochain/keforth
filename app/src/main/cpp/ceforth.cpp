@@ -37,124 +37,114 @@
 ///     | strlen+1     | 2-byte | 2-byte |     |      |
 ///     +--------------+--------+--------+-----+------+---- 2-byte aligned
 ///
-///> Parameter structure - 16-bit aligned (use MSB for colon/primitive word flag)
-///   * primitive word
-///     16-bit xt offset with MSB set to 1, where opcode < MAX_OP
-///     +-+--------------+
-///     |1|   opcode     |   call exec_prim(opcode)
-///     +-+--------------+
-///
-///   * colon word (user defined)
-///     16-bit pmem offset with MSB set to 1, where dict.pfa >= MAX_OP
-///     +--------------+-+
-///     |1|   dict.pfa   |   IP = dict.pfa
-///     +--------------+-+
-///
-///   * built-in word
-///     16-bit xt offset with MSB set to 0 (1 less mem lookup for xt)
-///     +-+--------------+
-///     |0| dict.xtoff() |   call (XT0 + *IP)() to execute
-///     +-+--------------+
-///
 List<Code*, E4_DICT_SZ> dict;      ///< dictionary
-List<U8,    E4_PMEM_SZ> pmem;      ///< parameter memory (for colon definitions)
-U8  *MEM0;                         ///< base of parameter memory block
+List<U8,    0>          pmem;      ///< parameter memory (for colon definitions)
+U8                      *MEM0;     ///< base of parameter memory block
+alignas(16) static U8 _pmem_buf[E4_PMEM_SZ]; ///< static to ensure alignment
 ///
 ///> Macros to abstract dict and pmem physical implementation
 ///  Note:
 ///    so we can change pmem implementation anytime without affecting opcodes defined below
-///
-///@name Dictionary and data stack access macros
+///@name Direct array-index tracking mappings
 ///@{
-#define TOS       (vm.tos)                 /**< Top of stack                            */
-#define SS        (vm.ss)                  /**< parameter stack (per task)              */
-#define IP        (vm.ip)                  /**< instruction pointer (per task)          */
-#define RS        (vm.rs)                  /**< return stack (per task)                 */
-#define BOOL(f)   ((f)?-1:0)               /**< Forth boolean representation            */
-#define HERE      (pmem.idx)               /**< current parameter memory index          */
-#define MEM(a)    (MEM0 + (IU)UINT(a))     /**< pointer to address fetched from pmem    */
-#define BASE      (MEM(vm.base))           /**< pointer to base in VM user area         */
-#define IGET(ip)  (*(IU*)MEM(ip))          /**< instruction fetch from pmem+ip offset   */
-#define CELL(a)   (*(DU*)&pmem[a])         /**< fetch a cell from parameter memory      */
-#define SETJMP(a) (*(IU*)&pmem[a] = HERE)  /**< address offset for branching opcodes    */
+#define HERE      (pmem.idx)                       /**< current parameter memory index          */
+#define HERE_PTR  ((IU*)&pmem[HERE])
+#define HERE_TGT  (TOK(HERE_PTR))                  /**< token (pointer) of current pmem position */
+#if XT0_U32
+#define ADDR(t)   ((UFP)(IU)(t))                   /**< 32-bit token => address (the only place XT0 appears) */
+#else  // !XT0_U32
+#define ADDR(t)   (Code::XT0 | (UFP)(IU)(t))
+#endif // XT0_U32
+#define TOK(p)    ((IU)Code::Token((void*)(p)))    /**< address => 32-bit token                 */
+///
+/// Two address spaces, never mixed:
+///   code addresses  - absolute 32-bit tokens, stored in threaded code and on the
+///                     return stack (primitives, branch targets, colon bodies, ip)
+///   data addresses  - byte offsets from pmem[0] (=MEM0); this is what a Forth
+///                     program sees on the data stack (here, base, variable, ' ...)
+///
+#define XT(t)     ((IU*)ADDR(t))                    /**< code token => threaded-code pointer   */
+#define MEM(a)    ((U8*)(MEM0 + UINT(a)))           /**< data address (offset) => byte pointer */
+#define OFF(p)    ((IU)((U8*)(p) - MEM0))           /**< pointer => data address (offset)      */
+#define CELL(a)   (*(DU*)MEM(a))                    /**< data cell (DU)                        */
+#define ICELL(a)  (*(IU*)MEM(a))                    /**< data cell (IU), e.g. branch operand   */
+#define BASE      (MEM(vm.base))                    /**< pointer to radix byte in VM user area */
+#define JMP()     ip = XT(*ip)                      /**< set IP to target address              */
+#define SETJMP()  add_iu(TOK(MEM(POPI())))          /**< data address => branch-target token   */
+#define SCAN(c)   (scan(c, vm.pad, E4_PAD_SZ))
+#define WORD()    (word(vm.pad, E4_PAD_SZ))
 ///@}
-///@name Primitive words (to simplify compiler), see nest() for details
-///@{
-Code prim[] = {
-    Code(";",   EXIT), Code("nop",  NOP),   Code("next", NEXT),  Code("loop", LOOP),
-    Code("lit", LIT),  Code("var",  VAR),   Code("str",  STR),   Code("dotq", DOTQ),
-    Code("bran",BRAN), Code("0bran",ZBRAN), Code("vbran",VBRAN), Code("does>",DOES),
-    Code("for", FOR),  Code("do",   DO),    Code("key",  KEY)
-};
-#define DICT(w) (IS_PRIM(w) ? &prim[w & ~EXT_FLAG] : dict[w])
-///
 ///====================================================================
-///@}
-///@name Dictionary search functions - can be adapted for ROM+RAM
-///@{
-///
-IU find(const char *s) {
-    IU v = 0;
-    for (IU i = dict.idx - 1; !v && i > 0; --i) {
-        if (STRCMP(s, dict[i]->name)==0) v = i;
-    }
-#if CC_DEBUG > 1
-    LOG_HDR("find", s); if (v) { LOG_DIC(v); } else LOG_NA();
-#endif // CC_DEBUG > 1
-    return v;
-}
-///====================================================================
-///@}
 ///@name Colon word compiler
 ///@brief
 ///    * we separate dict and pmem space to make word uniform in size
 ///    * if they are combined then can behaves similar to classic Forth
 ///    * with an addition link field added.
 ///@{
-void colon(const char *name) {
-    char *nfa = (char*)&pmem[HERE]; ///> current pmem pointer
-    int sz = STRLEN(name);          ///> string length, aligned
-    pmem.push((U8*)name,  sz);      ///> setup raw name field
-
-    Code *c = new Code(nfa, (FPTR)0, false);
-    c->attr = UDF_ATTR;             ///> specify a colon (user defined) word
-    c->pfa  = HERE;                 ///> capture code field index
-
-    dict.push(c);                   ///> deep copy Code struct into dictionary
-}
 void add_iu(IU i) { pmem.push((U8*)&i, sizeof(IU)); }  ///< add an instruction into pmem
 void add_du(DU v) { pmem.push((U8*)&v, sizeof(DU)); }  ///< add a cell into pmem
-int  add_str(const char *s) {       ///< add a string to pmem
-    int sz = STRLEN(s);
-    pmem.push((U8*)s,  sz);         /// * add string terminated with zero
-    return sz;
+void add_w(const Code *c) {
+    DEBUG("add_w(%08zx) => %08zx << %08x:%s\n", (UFP)c, (UFP)HERE_PTR, TOK(c->xt), c->name);
+    // Compile the target body memory address pointer as a 32-bit data payload block
+    if (c->is_udf()) add_xt("_:");   /// doLIST
+    add_iu(TOK(c->xt));
 }
-void add_w(IU w) {                  ///< add a word index into pmem
-    Code *c = DICT(w);              /// * code ref to primitive or dictionary entry
-    IU   ip = (w & EXT_FLAG)        /// * is primitive?
-        ? (UFP)c->xt                /// * get primitive/built-in token
-        : (IS_UDF(w)                /// * colon word?
-           ? (c->pfa | EXT_FLAG)    /// * pfa with colon word flag
-           : c->xtoff());           /// * XT offset of built-in
-    add_iu(ip);
-#if CC_DEBUG > 1
-    LOG_KV("add_w(", w); LOG_KX(") => ", ip);
-    LOGS(" "); LOGS(c->name); LOGS("\n");
-#endif // CC_DEBUG > 1
+int  add_str(const char *s) {        ///< add a string to pmem
+    U16 len = (U16)strlen(s);
+    int bsz = sizeof(U16) + len + 1; ///< 16-bit len + string + '\0'
+    int asz = ALIGN(bsz);            ///> string length, aligned
+
+    pmem.push((U8*)&len, sizeof(U16));
+    pmem.push((U8*)s, len);          /// * add string
+
+    for (int i = bsz-1; i < asz; i++) pmem.push((U8)0);  /// * '\0' padding
+    return asz;
 }
-void add_var(IU op, DU v=DU0) {     ///< add a varirable header
-    add_w(op);                      /// * VAR or VBRAN
-    if (op==VBRAN) add_iu(0);       /// * pad offset field
-    pmem.idx = DALIGN(pmem.idx);    /// * data alignment (WASM 4, other 2)
-    if (op!=VBRAN) add_du(v);       /// * default variable = 0
+void add_xt(const char *name) {
+    const Code *w = find(name);
+    add_w(w);
 }
+void colon(const char *name) {
+    char *nfa = (char*)&pmem[HERE];  ///> current pmem pointer
+    int  sz   = strlen(name) + 1;
+    DEBUG("colon %08zx:%04x, sz=%d", (UFP)nfa, HERE, sz);
+    pmem.push((U8*)name, ALIGN(sz));
+
+    Code *c = new Code(nfa, (FPTR)HERE_PTR, (U8)UDF_ATTR);
+    dict.push(c);                   ///> deep copy Code struct into dictionary
+    DEBUG(" => %08zx:%04x dict.idx=%d '%s'\n", (UFP)HERE_PTR, HERE, dict.idx, nfa);
+}
+///@}
+///@name Dictionary search functions - can be adapted for ROM+RAM
+///@{
+///
+const Code *find(const char *s) {
+    const Code *w = NULL;
+    int i;
+    for (i = dict.idx - 1; dict.idx && !w && i >= 0; --i) {
+        if (STRCMP(s, dict[i]->name)==0) w = dict[i];
+    }
+    for (i = g_romsz - 1; !w && i > 0; --i) {
+        if (STRCMP(s, g_rom[i].name)==0) w = &g_rom[i];
+    }
+    if (w) {
+        DEBUG("find(%s) => %s[%d]:%08zx attr=%d %s\n",
+            s, w->is_udf() ? "dict" : "g_rom", i, (UFP)w->xt, w->attr, w->name);
+    }
+    else DEBUG("find(%s) => %s\n", s, "N/A");
+    
+    return w;
+}
+///@}
 ///====================================================================
 ///
-///> functions to reduce verbosity
+///> macros to reduce function verbosity
 ///
-#define PUSH(v) (SS.push(TOS), TOS = v)
-#define POP()   ({ DU n=TOS; TOS=SS.pop(); n; })
-#define POPI()  (UINT(POP()))
+#define BOOL(f)  ((f)?-1:0)               /**< Forth boolean representation */
+#define ALU(op)  ({ tos = nos op tos; FILL(); })
+#define UALU(op) ({ tos = UINT(nos) op UINT(tos); FILL(); })
+#define CMP(op)  ({ tos = BOOL(op(nos, tos)); FILL(); })
+#define UCMP(op) ({ tos = BOOL(op(UINT(nos), UINT(tos))); FILL(); })
 
 int def_word(const char* name) {    ///< display if redefined
     if (name[0]=='\0') {            /// * missing name?
@@ -166,24 +156,24 @@ int def_word(const char* name) {    ///< display if redefined
     colon(name);                    /// * create a colon word
     return 1;                       /// * created OK
 }
-void s_quote(VM &vm, prim_op op) {
-    const char *s = scan('"')+1;    ///> string skip first blank
+void s_quote(XT_REFS, bool dotq=false) {
+    const char *s = SCAN('"')+1;    ///> string skip first blank
     if (vm.compile) {
-        add_w(op);                  ///> dostr, (+parameter field)
-        add_str(s);                 ///> byte0, byte1, byte2, ..., byteN
+        add_xt(dotq ? "_dotq" : "_str"); 
+        add_str(s);                 ///> 16-bit len, byte0, byte1, byte2, ..., byteN, '\0'
     }
     else {                          ///> use PAD ad TEMP storage
         IU h0  = HERE;              ///> keep current memory addr
         DU len = add_str(s);        ///> write string to PAD
-        switch (op) {
-        case STR:  PUSH(h0); PUSH(len);        break; ///> addr, len
-        case DOTQ: pstr((const char*)MEM(h0)); break; ///> to console
-        default:   pstr("s_quote unknown op:");
+        char *str = (char*)&pmem[h0] + sizeof(U16);
+        if (dotq) pstr(str);
+        else {
+            PUSH((DU)OFF(str));     ///> addr, len
+            PUSH(len);
         }
         HERE = h0;                  ///> restore memory addr
     }
 }
-///@}
 ///====================================================================
 ///
 ///> Forth inner interpreter (handles a colon word)
@@ -209,404 +199,600 @@ void s_quote(VM &vm, prim_op op) {
 ///          * 32-bit Param pointer   Ir/Dr = 3.2M/0.9M (899ms)
 ///          * 32-bit Param ref       Ir/Dr = 3.1M/0.8M (843ms)
 ///
-#define DISPATCH(op) switch(op)
-#define CASE(op, g)  case op : { g; } break
-#define OTHER(g)     default : { g; } break
-#define UNNEST()     (IP=UINT(RS.pop()))
-
-void nest(VM& vm) {
-    vm.state = NEST;                                 /// * activate VM
-    while (IP) {
-        IU ix = IGET(IP);                            ///< fetched opcode, hopefully in register
-//        VM_HDR(&vm, ":%4x", ix);
-        IP += sizeof(IU);
-        DISPATCH(ix) {                               /// * opcode dispatcher
-        CASE(EXIT, UNNEST());
-        CASE(NOP,  { /* do nothing */});
-        CASE(NEXT,
-             if (GT(RS[-1] -= DU1, -DU1)) {          ///> loop done?
-                 IP = IGET(IP);                      /// * no, loop back
-             }
-             else {                                  /// * yes, loop done!
-                 RS.pop();                           /// * pop off loop counter
-                 IP += sizeof(IU);                   /// * next instr.
-                 isr_serv(vm);
-             });
-        CASE(LOOP,
-             if (GT(RS[-2], RS[-1] += DU1)) {        ///> loop done?
-                 IP = IGET(IP);                      /// * no, loop back
-             }
-             else {                                  /// * yes, done
-                 RS.pop(); RS.pop();                 /// * pop off counters
-                 IP += sizeof(IU);                   /// * next instr.
-                 isr_serv(vm);
-             });
-        CASE(LIT,
-             SS.push(TOS);
-             IP  = DALIGN(IP);                       /// * 32-bit data align (WASM only)
-             TOS = *(DU*)MEM(IP);                    ///> from hot cache, hopefully
-             IP += sizeof(DU));                      /// * hop over the stored value
-        CASE(VAR, PUSH(DALIGN(IP)); UNNEST());       ///> get var addr
-        CASE(STR,
-             const char *s = (const char*)MEM(IP);   ///< get string pointer
-             IU    len = STRLEN(s);
-             PUSH(IP); PUSH(len); IP += len);
-        CASE(DOTQ,                                   /// ." ..."
-             const char *s = (const char*)MEM(IP);   ///< get string pointer
-             pstr(s); IP += STRLEN(s));              /// * send to output console
-        CASE(BRAN, IP = IGET(IP));                   /// * unconditional branch
-        CASE(ZBRAN,                                  /// * conditional branch
-             IP = POP() ? IP+sizeof(IU) : IGET(IP));
-        CASE(VBRAN,
-             PUSH(DALIGN(IP + sizeof(IU)));          /// * put param addr on tos
-             if ((IP = IGET(IP))==0) UNNEST());      /// * jump target of does> if given
-        CASE(DOES,
-             IU *p = (IU*)MEM(dict[-1]->pfa);        ///< memory pointer to pfa 
-             *(p+1) = IP;                            /// * encode current IP, and bail
-             UNNEST());
-        CASE(FOR,  RS.push(POP()));                  /// * setup FOR..NEXT call frame
-        CASE(DO,                                     /// * setup DO..LOOP call frame
-             RS.push(SS.pop()); RS.push(POP()));
-        CASE(KEY,  PUSH(key()); UNNEST());           /// * fetch single keypress
-        OTHER(
-            if (ix & EXT_FLAG) {                     /// * colon word?
-                RS.push(IP);                         /// * setup call frame
-                IP = ix & ~EXT_FLAG;                 /// * IP = word.pfa
-            }
-            else Code::exec(vm, ix));               ///> execute built-in word
-        }
-//        VM_TLR(&vm, " => SS=%d, RS=%d, IP=%x", SS.idx, RS.idx, IP);
-    }
+XT_RET doSTOP(XT_ARGS) {
+    if (vm.state == RUN) VM_IDLE(vm); /// * RUN -> QUERY (shell/session) or STOP (task)
+#if E4_TRAMP
+    IP = 0;                           /// * vm.IP = 0 stops the VM
+    return Ret{ 0, sp, PASS };        /// * ip==0 ends the trampoline
+#else  // !E4_TRAMP
+    // Commit current register window variables back to permanent storage on exit
+    IP  = ip;
+    SP  = sp - SS;
+    TOS = tos;
+#if E4_NOS
+    NOS = nos;
+#endif // E4_NOS
+#if E4_RTOP
+    RP  = rp - RS;
+#endif // E4_RTOP
+    return NULL;
+    
+#endif // E4_TRAMP
 }
-///
-///> CALL - inner-interpreter proxy (inline macro does not run faster)
-///
-void CALL(VM& vm, IU w) {
-    if (IS_UDF(w)) {                   /// colon word
-        RS.push(IP);                   /// * terminating IP
-        IP = dict[w]->pfa;             /// setup task context
+IU gStop[] = { TOK(doSTOP) };         ///< tempoline sentinal
+
+#if DO_MULTITASK
+XT_RET doPAUSE(XT_ARGS) {
+    vm.state = vm.wake ? HOLD : NEST; /// * RUN -> HOLD (ms) or NEST (pause)
+#if E4_TRAMP
+    IP = ip;                          /// run() must not clobber IP (see below)
+    return Ret{ 0, sp, PASS };
+#else  // !E4_TRAMP
+    SPILL();  IP = ip;                /// resumable from IP
+    return NULL;
+#endif // E4_TRAMP
+}
+#define SYNC(g)                                            \
+    SPILL();                                               \
+    { g; }                                                 \
+    RELOAD()
+
+#if USE_PTHREAD
+#define WAIT_FOR(cond) while(!(cond)) delay(1)
+#define JMP_YIELD() JMP()
+
+#else // !USE_PTHREAD
+#define WAIT_FOR(cond) while(!(cond)) {                    \
+    if (vm.id) {                                           \
+        ip--; return doPAUSE(XT_PASS);                     \
+    }  /* task: retry this word next turn */               \
+    SPILL();                                               \
+    bool ran = task_pause();                               \
+    RELOAD();                                              \
+    if (!ran) yield();                                     \
+}
+#define JMP_YIELD()                                        \
+    JMP();                                                 \
+    if (vm.id && !((++vm.spin) & 0x3fff)) return doPAUSE(XT_PASS)
+
+#endif // USE_PTHREAD
+
+#else  // !DO_MULTITASK
+#define SYNC(g)     { g; }
+#define WAIT_FOR(cond)
+#define JMP_YIELD() JMP()
+
+#endif // DO_MULTITASK
+
+#define UNNEST()     {                                     \
+        if (RDEPTH <= 0) return doSTOP(XT_PASS);           \
+        ip = XT(RPOP());                                   \
+        NEXT();                                            \
+    }
+
+#if (E4_TRAMP && XT0_U32)
+extern "C" void e4_run(XT_ARGS, Ret *out);
+static void run(XT_ARGS) {
+    Ret o;
+    e4_run(XT_PASS, &o);
+#if E4_RTOP
+    RP = o.rp - RS;
+#endif // E4_RTOP
+    SP = o.sp - SS;
+    o.sp[-1] = o.tos;
+}
+#elif E4_TRAMP
+static void run(XT_ARGS) {            ///< reference C trampoline
+    while (ip) {
+        FPTR fp = NEXT_FP;            /// * consumes *ip++
+        Ret  r  = fp(ip, sp, PASS, vm);
+        ip = r.ip;  sp = r.sp;  tos = r.tos;
+#if E4_RTOP
+        rp = r.rp;
+#endif // E4_RTOP
+    }
+#if E4_RTOP
+    RP = rp - RS;
+#endif // E4_RTOP
+    SP = sp - SS;
+    sp[-1] = tos;
+}
+#endif // (E4_TRAMP && XT0_U32)
+
+///> common launcher: load VM state into registers, run fp, let doSTOP/doPAUSE spill back
+static _INLINE_ void launch(VM &vm, FPTR fp, IU *ip) {
+    vm.state = RUN;                 /// * a slice is executing
+    
+    DU *sp  = SS + SP;
+    DU  tos = TOS;                  /// Direct load. Unguarded garbage behavior if empty
+#if E4_NOS
+    DU  nos = NOS;
+#endif // E4_NOS
+#if E4_RTOP
+    DU *rp  = RS + RP;
+#endif // E4_RTOP
+
+#if E4_TRAMP
+    Ret r = fp(XT_PASS);            /// * trampoline record
+#if E4_RTOP
+    run(r.ip, r.sp, r.tos, r.rp, vm);
+#else  // !E4_RTOP
+    run(r.ip, r.sp, r.tos, vm);
+#endif // E4_RTOP
+    
+#else  // !E4_TRAMP
+    fp(XT_PASS);                    /// * the whole word chain runs by tail calls; doSTOP returns
+    
+#endif // E4_TRAMP
+}
+
+void nest(VM& vm) {                 ///< inner-interpreter i.e. doLIST
+    if (!IP) {                      /// * nothing to resume
+        VM_IDLE(vm);
+        return;
+    }
+    IU  *ip = IP;
+    FPTR fp = NEXT_FP;              /// * consumes *ip++
+    DEBUG("nest(%08x) sp%d, rp%d\n", *ip, DEPTH, (int)RDEPTH);
+    
+    launch(vm, fp, ip);
+}
+
+void CALL(VM &vm, const Code &c) {
+    if (c.is_udf()) {
+        RS[RP++] = TOK(gStop);
+        IP = (IU*)c.xt;
         nest(vm);
     }
-    else dict[w]->call(vm);            /// built-in word
+    else launch(vm, c.xt, gStop);   /// * primitive: run it, then NEXT lands on doSTOP
 }
+
 ///====================================================================
 ///
 ///> eForth dictionary assembler
 ///  Note: sequenced by enum forth_opcode as following
 ///
-void dict_compile() {  ///< compile built-in words into dictionary
-    CODE("nul ",    {});               /// dict[0], not used, simplify find()
+///@name Built-in Dictionary (lambda-based, ROMable)
+///@{
+constexpr Code g_rom[] = {
+    CODE("nop ",    {}),                             /// dict[0], not used, simplify find()
+    CODE("_:",                                       ///< doLIST
+         IU *w = XT(*ip++);                          /// * compiled as [doLIST][body ptr]
+         RPUSH((DU)TOK(ip));                         /// * return address
+         ip = w),
+    CODE("_;",      ip = XT(RPOP())),                ///< EXIT
+    CODE("_lit",                                     ///< doconst
+         DU v = *(DU*)ip;
+         ip += sizeof(DU)/sizeof(IU);                /// * should DU/IU size different
+         PUSH(v)),  /// doconst
+    CODE("_var",    PUSH(OFF(ip)); UNNEST()),
+    CODE("_str",
+         U16 len = *(U16*)ip;                        /// 2-byte length
+         char *str = (char*)ip + sizeof(U16);
+         PUSH((DU)OFF(str));
+         PUSH((DU)len);
+         int bsz = sizeof(U16) + len + 1;            /// 16-bit len + string + '\0'
+         ip = (IU*)((U8*)ip + ALIGN(bsz))),
+    CODE("_dotq",
+         U16 len = *(U16*)ip;
+         char *str = (char*)ip + sizeof(U16);
+         pstr(str);
+         int bsz = sizeof(U16) + len + 1;
+         ip = (IU*)((U8*)ip + ALIGN(bsz))),
+    CODE("_create", PUSH(OFF(++ip)); ip++),
+    CODE("_does>",
+         IU *t = (IU*)dict[-1]->xt;                  ///< memory pointer to pfa 
+         *(t+1) = TOK(ip);                           /// * encode does> body token, and bail
+         UNNEST()),
+    CODE("_next",
+         if (GT(RTOP -= DU1, -DU1)) { JMP_YIELD(); } ///> loop done? no, loop back
+         else { RDROP(1); ip++; }),                  /// * yes, bail!
+    CODE("_loop",
+         if (GT(RTOP2, RTOP += DU1)) { JMP_YIELD(); }///> loop done? no, loop back
+         else { RDROP(2); ip++; }),                  /// * pop off counters
+    CODE("_bran", JMP()),                            ///< unconditional jmp
+    CODE("_0bran",if (ZEQ(POP())) JMP(); else ip++), /// conditional jmp
+    CODE("_vbran",
+         IU tgt = *ip;                               /// * does> target token (0 if none)
+         PUSH(OFF(ip + 1));                          /// * put param addr on tos
+         if (tgt) ip = XT(tgt); else UNNEST()),      /// * jump to does> body, or return
+    CODE("_for", RPUSH(POP())),
+    CODE("_do",                                      /// ( limit start -- )
+         DU t = POP(); DU n = POP(); RPUSH(n); RPUSH(t)),
+    CODE("_is",                                      /// runtime of compiled "is" ( addr tok -- )
+         IU t = POPI(); ICELL(POPI()) = t),
     ///
     /// @defgroup Stack ops
     /// @brief - opcode sequence can be changed below this line
     /// @{
-    CODE("dup",     PUSH(TOS));
-    CODE("drop",    TOS = SS.pop());
-    CODE("over",    DU v = SS[-1]; PUSH(v));
-    CODE("swap",    DU n = SS.pop(); PUSH(n));
-    CODE("rot",     DU n = SS.pop(); DU m = SS.pop(); SS.push(n); PUSH(m));
-    CODE("-rot",    DU n = SS.pop(); DU m = SS.pop(); PUSH(m); PUSH(n));
-    CODE("pick",    IU i = UINT(TOS); TOS = SS[-i]);
-    CODE("nip",     SS.pop());
-    CODE("?dup",    if (TOS != DU0) PUSH(TOS));
+    CODE("dup",     PUSH(tos)),
+    CODE("drop",    POP()),
+    CODE("over",    DU v = nos; PUSH(v)),
+    CODE("swap",    std::swap(tos, nos)),
+    CODE("rot",     DU n = OS3; DU m = nos; OS3 = m; nos = tos; tos = n),
+    CODE("-rot",    DU n = tos; tos = nos; nos = OS3; OS3 = n),
+    CODE("pick",    int i = (int)UINT(tos); tos = i ? sp[-2 - i] : nos),
+    CODE("nip",     nos = OS3; sp--),
+    CODE("?dup",    if (!ZEQ(tos)) { DU v = tos; PUSH(v); }),
     /// @}
     /// @defgroup Stack ops - double
     /// @{
-    CODE("2dup",    DU v = SS[-1]; PUSH(v); v = SS[-1]; PUSH(v));
-    CODE("2drop",   SS.pop(); TOS = SS.pop());
-    CODE("2over",   DU v = SS[-3]; PUSH(v); v = SS[-3]; PUSH(v));
-    CODE("2swap",   DU n = SS.pop(); DU m = SS.pop(); DU l = SS.pop();
-                    SS.push(n); PUSH(l); PUSH(m));
+    CODE("2dup",    DU v1 = nos; DU v2 = tos; PUSH(v1); PUSH(v2)),
+    CODE("2drop",   POP(); POP()),
+    CODE("2over",   DU v1 = OS4; DU v2 = OS3; PUSH(v1); PUSH(v2)),
+    CODE("2swap",
+         DU v1 = tos; DU v2 = nos;
+         tos = OS3; nos = OS4; OS3 = v1; OS4 = v2),
     /// @}
     /// @defgroup ALU ops
     /// @{
-    CODE("+",       TOS += SS.pop());
-    CODE("*",       TOS *= SS.pop());
-    CODE("-",       TOS =  SS.pop() - TOS);
-    CODE("/",       TOS =  SS.pop() / TOS);
-    CODE("mod",     TOS =  INT(MOD(SS.pop(), TOS)));           /// ( a b -- c ) c integer, see fmod
-    CODE("*/",      TOS =  (DU2)SS.pop() * SS.pop() / TOS);    /// ( a b c -- d ) d=a*b / c (float)
-    CODE("/mod",    DU  n = SS.pop();                          /// ( a b -- c d ) c=a%b, d=int(a/b)
-                    DU  t = TOS;
-                    DU  m = MOD(n, t);
-                    SS.push(m); TOS = INT(n / t));
-    CODE("*/mod",   DU2 n = (DU2)SS.pop() * SS.pop();          /// ( a b c -- d e ) d=(a*b)%c, e=(a*b)/c
-                    DU2 t = TOS;
-                    DU  m = MOD(n, t);
-                    SS.push(m); TOS = INT(n / t));
-    CODE("and",     TOS = UINT(TOS) & UINT(SS.pop()));
-    CODE("or",      TOS = UINT(TOS) | UINT(SS.pop()));
-    CODE("xor",     TOS = UINT(TOS) ^ UINT(SS.pop()));
-    CODE("abs",     TOS = ABS(TOS));
-    CODE("negate",  TOS = -TOS);
-    CODE("invert",  TOS = ~UINT(TOS));
-    CODE("rshift",  TOS = UINT(SS.pop()) >> UINT(TOS));
-    CODE("lshift",  TOS = UINT(SS.pop()) << UINT(TOS));
-    CODE("max",     DU n=SS.pop(); TOS = (TOS>n) ? TOS : n);
-    CODE("min",     DU n=SS.pop(); TOS = (TOS<n) ? TOS : n);
-    CODE("2*",      TOS *= 2);
-    CODE("2/",      TOS /= 2);
-    CODE("1+",      TOS += 1);
-    CODE("1-",      TOS -= 1);
+    CODE("+",       ALU(+)),
+    CODE("*",       ALU(*)),
+    CODE("-",       ALU(-)),
+    CODE("/",       ALU(/)),
+    CODE("mod",     ALU(%)),
+    CODE("*/",                                       ///< ( a b c -- a*b/c )
+         DU2 n = (DU2)nos * OS3; tos = (DU)(n / tos); sp -= 2; nos = NOS),
+    CODE("/mod",
+         DU n = nos; DU t = tos; DU m = MOD(n, t);
+         nos = m; tos = INT(n / t)),
+    CODE("*/mod",                                    ///< ( a b c -- (a*b)%c )
+         DU2 n = (DU2)OS3; n *= nos; DU2 t = tos; DU m = MOD(n, t); DU q = INT(n / t);
+         sp--; nos = m; tos = q),                    /// sp-- first: nos may live in memory
+    CODE("and",     UALU(&)),
+    CODE("or",      UALU(|)),
+    CODE("xor",     UALU(^)),
+    CODE("rshift",  UALU(>>)),
+    CODE("lshift",  UALU(<<)),
+    CODE("max",     tos = std::max(nos, tos); FILL()),
+    CODE("min",     tos = std::min(nos, tos); FILL()),
+    CODE("abs",     tos = ABS(tos)),
+    CODE("negate",  tos = -tos),
+    CODE("invert",  tos = ~UINT(tos)),
+    CODE("2*",      tos *= 2),
+    CODE("2/",      tos /= 2),
+    CODE("1+",      tos += 1),
+    CODE("1-",      tos -= 1),
 #if USE_FLOAT
-    CODE("fmod",    TOS = MOD(SS.pop(), TOS));                /// -3.5 2 fmod => -1.5
-    CODE("f>s",     TOS = INT(TOS));                          /// 1.9 => 1, -1.9 => -1
+    CODE("fmod",    ALU(%)),
+    CODE("f>s",     tos = INT(tos)),
 #else
-    CODE("f>s",     /* do nothing */);
+    CODE("f>s",     /* do nothing */),
 #endif // USE_FLOAT
     /// @}
     /// @defgroup Logic ops
     /// @{
-    CODE("0=",      TOS = BOOL(ZEQ(TOS)));
-    CODE("0<",      TOS = BOOL(LT(TOS, DU0)));
-    CODE("0>",      TOS = BOOL(GT(TOS, DU0)));
-    CODE("=",       TOS = BOOL(EQ(SS.pop(), TOS)));
-    CODE(">",       TOS = BOOL(GT(SS.pop(), TOS)));
-    CODE("<",       TOS = BOOL(LT(SS.pop(), TOS)));
-    CODE("<>",      TOS = BOOL(!EQ(SS.pop(), TOS)));
-    CODE(">=",      TOS = BOOL(!LT(SS.pop(), TOS)));
-    CODE("<=",      TOS = BOOL(!GT(SS.pop(), TOS)));
-    CODE("u<",      TOS = BOOL(UINT(SS.pop()) < UINT(TOS)));
-    CODE("u>",      TOS = BOOL(UINT(SS.pop()) > UINT(TOS)));
+    CODE("0=",      tos = BOOL(ZEQ(tos))),
+    CODE("0<",      tos = BOOL(LT(tos, DU0))),
+    CODE("0>",      tos = BOOL(GT(tos, DU0))),
+    CODE("=",       CMP(EQ)),
+    CODE(">",       CMP(GT)),
+    CODE("<",       CMP(LT)),
+    CODE("<>",      CMP(!EQ)),
+    CODE(">=",      CMP(!LT)),
+    CODE("<=",      CMP(!GT)),
+    CODE("u<",      UCMP(LT)),
+    CODE("u>",      UCMP(GT)),
     /// @}
     /// @defgroup IO ops
     /// @{
-    CODE("base",    PUSH(vm.base));
-    CODE("decimal", dot(RDX, *BASE=10));
-    CODE("hex",     dot(RDX, *BASE=16));
-    CODE("bl",      PUSH(0x20));
-    CODE("cr",      dot(CR));
-    CODE(".",       dot(DOT,  POP()));
-    CODE("u.",      dot(UDOT, POP()));
-    CODE(".r",      IU w = POPI(); dotr(w, POP(), *BASE));
-    CODE("u.r",     IU w = POPI(); dotr(w, POP(), *BASE, true));
-    CODE("type",    POP(); pstr((const char*)MEM(POP())));   /// pass string pointer
-    IMMD("key",     if (vm.compile) add_w(KEY); else PUSH(key()));
-    CODE("emit",    dot(EMIT, POP()));
-    CODE("space",   dot(SPCS, DU1));
-    CODE("spaces",  dot(SPCS, POP()));
+    CODE("base",    PUSH(vm.base)),                  /// address of radix byte
+    CODE("decimal", *BASE=10),
+    CODE("hex",     *BASE=16),
+    CODE("bl",      PUSH(0x20)),
+    CODE("cr",      dot(CR)),
+    CODE(".",       dot(DOT,  POP(), *BASE)),
+    CODE("u.",      dot(UDOT, POP(), *BASE)),
+    CODE(".r",      IU w = POPI(); dotr(w, POP(), *BASE)),
+    CODE("u.r",     IU w = POPI(); dotr(w, POP(), *BASE, true)),
+    CODE("type",    POP(); pstr((const char*)MEM(POP()))),
+    CODE("key",                                      /// ( -- c ), -1 at end of input
+         WAIT_FOR(io_rx_ready() || io_rx_eof());
+         PUSH(io_rx_get())),
+    CODE("key?", PUSH(io_rx_ready() ? -1 : 0)),      /// ( -- f )
+    IMMD("char",                                     /// ( -- c ), fetch input char
+         const char *w = WORD(); DU c = w[0];
+         if (vm.compile) {
+             add_xt("_lit"); add_du(c);
+         }
+         else PUSH(c)),
+    CODE("emit",    dot(EMIT, POP())),
+    CODE("space",   dot(SPCS, DU1)),
+    CODE("spaces",  dot(SPCS, POP())),
     /// @}
     /// @defgroup Literal ops
     /// @{
-    IMMD("(",       scan(')'));
-    IMMD(".(",      pstr(scan(')')));
-    IMMD("\\",      scan('\n'));
-    IMMD("s\"",     s_quote(vm, STR));
-    IMMD(".\"",     s_quote(vm, DOTQ));
+    IMMD("(",       SCAN(')')),
+    IMMD(".(",      pstr(SCAN(')'))),
+    IMMD("\\",      SCAN('\n')),
+    IMMD("s\"",     s_quote(XT_PASS, false)),
+    IMMD(".\"",     s_quote(XT_PASS, true)),
     /// @}
     /// @defgroup Branching ops
     /// @brief - if...then, if...else...then
     /// @{
-    IMMD("if",      add_w(ZBRAN); PUSH(HERE); add_iu(0));    /// if    ( -- here )
-    IMMD("else",                                             /// else ( here -- there )
-         add_w(BRAN);
-         IU h=HERE; add_iu(0); SETJMP(POP()); PUSH(h));
-    IMMD("then",    SETJMP(POP()));                          /// backfill jump address
+    IMMD("if",
+         add_xt("_0bran");                           /// if    ( -- here )
+         PUSH(HERE);                                 /// save ip0
+         add_iu(0)),
+    IMMD("else",                                     /// else ( here -- there )
+         add_xt("_bran");
+         IU tgt  = HERE;                             /// save target
+         add_iu(0);
+         ICELL(POPI()) = HERE_TGT;                   /// patch ip0
+         PUSH(tgt)),
+    IMMD("then",
+         ICELL(POP()) = HERE_TGT),                   /// backfill jump address
     /// @}
     /// @defgroup Loops
     /// @brief  - begin...again, begin...f until, begin...f while...repeat
     /// @{
-    IMMD("begin",   PUSH(HERE));
-    IMMD("again",   add_w(BRAN);  add_iu(POP()));            /// again    ( there -- )
-    IMMD("until",   add_w(ZBRAN); add_iu(POP()));            /// until    ( there -- )
-    IMMD("while",   add_w(ZBRAN); PUSH(HERE); add_iu(0));    /// while    ( there -- there here )
-    IMMD("repeat",  add_w(BRAN);                             /// repeat    ( there1 there2 -- )
-         IU t=POP(); add_iu(POP()); SETJMP(t));              /// set forward and loop back address
+    IMMD("begin", PUSH(HERE)),
+    IMMD("again", add_xt("_bran");  SETJMP()),       /// again    ( there -- )
+    IMMD("until", add_xt("_0bran"); SETJMP()),       /// until    ( there -- )
+    IMMD("while",                                    /// while    ( there -- there here )
+         add_xt("_0bran");
+         PUSH(HERE);
+         add_iu(0)),
+    IMMD("repeat",                                   /// repeat    ( there1 there2 -- )
+         add_xt("_bran");
+         IU *t = &ICELL(POPI());                     /// set forward and loop back address
+         SETJMP();
+         *t = HERE_TGT),
     /// @}
-    /// @defgrouop FOR...NEXT loops
+    /// @defgroup FOR...NEXT loops
     /// @brief  - for...next, for...aft...then...next
     /// @{
-    IMMD("for" ,    add_w(FOR); PUSH(HERE));                 /// for ( -- here )
-    IMMD("next",    add_w(NEXT); add_iu(POP()));             /// next ( here -- )
-    IMMD("aft",                                              /// aft ( here -- here there )
-         POP(); add_w(BRAN);
-         IU h=HERE; add_iu(0); PUSH(HERE); PUSH(h));
+    IMMD("for" ,    add_xt("_for"); PUSH(HERE)),     /// for ( -- here )
+    IMMD("next",    add_xt("_next"); SETJMP()),      /// next ( here -- )
+    IMMD("aft",                                      /// aft ( here -- here there )
+         POP();
+         add_xt("_bran");
+         IU h = HERE;
+         add_iu(0);
+         PUSH(HERE);
+         PUSH(h)),
     /// @}
     /// @}
-    /// @defgrouop DO..LOOP loops
+    /// @defgroup DO..LOOP loops
     /// @{
-    IMMD("do" ,     add_w(DO); PUSH(HERE));                  /// for ( -- here )
-    CODE("i",       PUSH(RS[-1]));
-    CODE("leave",   RS.pop(); RS.pop(); UNNEST());           /// quit DO..LOOP
-    IMMD("loop",    add_w(LOOP); add_iu(POP()));             /// next ( here -- )
+    IMMD("do" ,     add_xt("_do"); PUSH(HERE)),      /// do ( -- here )
+    CODE("i",       PUSH(RTOP)),
+    CODE("leave",   RDROP(2); UNNEST()),             /// NOTE: exits the word, not just the loop
+    IMMD("loop",    add_xt("_loop"); SETJMP()),      /// loop ( here -- )
     /// @}
-    /// @defgrouop return stack ops
+    /// @defgroup return stack op
     /// @{
-    CODE(">r",      RS.push(POP()));
-    CODE("r>",      PUSH(RS.pop()));
-    CODE("r@",      PUSH(RS[-1]));                           /// same as I (the loop counter)
+    CODE(">r",      RPUSH(POP())),
+    CODE("r>",      PUSH(RPOP())),
+    CODE("r@",      PUSH(RTOP)),                     /// same as I (the loop counter)
     /// @}
-    /// @defgrouop Compiler ops
+    /// @defgroup Compiler ops
     /// @{
-    CODE("[",       vm.compile = false);
-    CODE("]",       vm.compile = true);
-    CODE(":",       vm.compile = def_word(word()));
-    IMMD(";",       add_w(EXIT); vm.compile = false);
-    CODE("variable",def_word(word()); add_var(VAR));         /// create a variable
-    CODE("constant",                                         /// create a constant
-         def_word(word());                                   /// create a new word on dictionary
-         add_var(LIT, POP());                                /// dovar (+parameter field)
-         add_w(EXIT));
-    IMMD("postpone",  IU w = find(word()); if (w) add_w(w));
-    CODE("immediate", dict[-1]->attr |= IMM_ATTR);
-    CODE("exit",    UNNEST());                               /// early exit the colon word
+    CODE("[",       vm.compile = false),
+    CODE("]",       vm.compile = true),
+    CODE(":",       vm.compile = def_word(WORD())),
+    IMMD(";",       add_xt("_;"); vm.compile = false),
+    ///=============================================================================
+    CODE("variable",                                 /// create a variable
+         def_word(WORD());
+         add_xt("_var");
+         add_du(0)),
+    CODE("constant",                                 /// create a constant
+         def_word(WORD());                           /// create a new word on dictionary
+         add_xt("_lit");                             /// dovar (+parameter field)
+         add_du(POP());
+         add_xt("_;")),
+    IMMD("postpone",  const Code *w = find(WORD()); if (w) add_w(w)),
+    CODE("immediate", dict[-1]->imm()),              /// set immediate flag
+    CODE("exit",    UNNEST()),                       /// early exit the colon word
     /// @}
     /// @defgroup metacompiler
     /// @brief - dict is directly used, instead of shield by macros
     /// @{
-    CODE("exec",   IU w = POP(); CALL(vm, w));               /// execute word
-    CODE("create", def_word(word()); add_var(VBRAN));        /// bran + offset field
-    IMMD("does>",  add_w(DOES));
-    IMMD("to",                                               /// alter the value of a constant, i.e. 3 to x
-         IU w = vm.state==QUERY ? find(word()) : POP();      /// constant addr
-         if (!w) return;
+    CODE("exec",
+         IU tok = TOK(MEM(POPI()));                  ///< colon word MEM[addr]
+         const Code *w = tok2code(tok);              ///< fetch user Code
+         CALL(vm, *w)),                              /// * execute word
+    CODE("create",
+         def_word(WORD());
+         add_xt("_vbran");                            /// bran + offset field
+         add_iu(0)),
+    IMMD("does>",  add_xt("_does>")),
+    IMMD("to",                                       /// alter the value of a constant, i.e. 3 to x
          if (vm.compile) {
-             add_var(LIT, (DU)w);                            /// save addr on stack
-             add_w(find("to"));                              /// encode to opcode
+             const Code *w = find(WORD());           /// constant addr
+             if (w) {
+                 add_xt("_lit");
+                 add_iu(OFF(w->pfa));                /// push body address (no _: wrapper)
+                 add_xt("to");                       /// encode to opcode
+             }
          }
          else {
-             w = dict[w]->pfa + sizeof(IU);                  /// calculate address to memory
-             *(DU*)MEM(DALIGN(w)) = POP();                   /// update constant
-         });
-    IMMD("is",              /// ' y is x                     /// alias a word, i.e. ' y is x
-         IU w = vm.state==QUERY ? find(word()) : POP();      /// word addr
-         if (!w) return;
-         if (vm.compile) {
-             add_var(LIT, (DU)w);                            /// save addr on stack
-             add_w(find("is"));
-         }
-         else {
-             dict[POP()]->xt = dict[w]->xt;
-         });
+             IU i = POPI() + sizeof(IU);             /// calculate address to memory
+             CELL(DALIGN(i)) = POP();                /// update constant
+         }),
+    IMMD("is",              /// ' y is x             /// alias a word, i.e. ' y is x
+         const Code *w = find(WORD());
+         if (w) {
+             if (vm.compile) {
+                 add_xt("_lit");
+                 add_iu(TOK(w->xt));                 /// save token on stack
+                 add_xt("_is");                      /// runtime: ( addr tok -- )
+             }
+             else ICELL(POPI()) = TOK(w->xt);
+         }),
     ///
     /// be careful with memory access, especially BYTE because
     /// it could make access misaligned which slows the access speed by 2x
     ///
-    CODE("@",                                                /// w -- n
-         IU w = POPI();
-         PUSH(w < USER_AREA ? (DU)IGET(w) : CELL(w)));       /// check user area
-    CODE("!",     IU w = POPI(); CELL(w) = POP(););          /// n w --
-    CODE("+!",    IU w = POPI(); CELL(w) += POP());          /// n w --
-    CODE("?",     IU w = POPI(); dot(DOT, CELL(w)));         /// w --
-    CODE(",",     DU n = POP(); add_du(n));                  /// n -- , compile a cell
-    CODE("cells", IU i = POPI(); PUSH(i * sizeof(DU)));      /// n -- n'
+    CODE("@",     tos = CELL(tos)),                          /// w -- n  (offset from pmem[0])
+    CODE("!",     IU w = POPI(); CELL(w) = POP()),           /// n w --
+    CODE("c@",    tos = *MEM(tos)),                          /// w -- c  (zero-extended)
+    CODE("c!",    IU w = POPI(); *MEM(w) = (U8)POP()),       /// c w --
+    CODE("+!",    IU w = POPI(); CELL(w) += POP()),          /// n w --
+    CODE("?",     IU w = POPI(); dot(DOT, CELL(w))),         /// w --
+    CODE(",",     DU n = POP(); add_du(n)),                  /// n -- , compile a cell
+    CODE("cells", tos = tos * sizeof(DU)),                   /// n -- n'
     CODE("allot",                                            /// n --
          IU n = POPI();                                      /// number of bytes
-         for (int i = 0; i < n; i+=sizeof(DU)) add_du(DU0)); /// zero padding
-    CODE("th",    IU i = POPI(); TOS += i * sizeof(DU));     /// w i -- w'
+         for (IU i = 0; i < n; i+=sizeof(DU)) add_du(DU0)),  /// zero padding
+    CODE("th",    tos = nos + tos * sizeof(DU); FILL()),     /// w i -- w'
     /// @}
 #if DO_MULTITASK
     /// @defgroup Multitasking ops
-    /// @}
-    CODE("task",                                             /// w -- task_id
-         IU w = POPI();                                      ///< dictionary index
-         if (IS_UDF(w)) PUSH(task_create(dict[w]->pfa));     /// create a task starting on pfa
-         else pstr("  ?colon word only\n"));
-    CODE("rank",  PUSH(vm.id));                              /// ( -- n ) thread id
-    CODE("start", task_start(POPI()));                       /// ( task_id -- )
-    CODE("join",  vm.join(POPI()));                          /// ( task_id -- )
-    CODE("lock",  vm.io_lock());                             /// wait for IO semaphore
-    CODE("unlock",vm.io_unlock());                           /// release IO semaphore
-    CODE("send",  IU t = POPI(); vm.send(t, POPI()));        /// ( v1 v2 .. vn n tid -- ) pass values onto task's stack
-    CODE("recv",  vm.recv());                                /// ( -- v1 v2 .. vn ) waiting for values passed by sender
-    CODE("bcast", vm.bcast(POPI()));                         /// ( v1 v2 .. vn -- )
-    CODE("pull",  IU t = POPI(); vm.pull(t, POPI()));        /// ( tid n -- v1 v2 .. vn )
     /// @{
-#endif  // DO_MULTITASK
+    CODE("task",                                             /// ( addr -- tid ), addr from '
+         IU tok = TOK(MEM(POPI()));                          ///< colon word MEM[addr]
+         const Code *w = tok2code(tok);                      ///< fetch user Code
+         IU tid = 0;
+         if (w && w->is_udf()) tid = task_create(tok);       ///< task slot
+         else pstr("  ?colon word only\n");
+         PUSH(tid)),                                         /// 0 = pool full
+    CODE("start", IU t = POPI(); task_start(t)),             /// ( task_id -- )
+    CODE("state@",IU t = POPI(); PUSH((DU)task_state(t))),   /// ( task_id -- n )
+    CODE(".task", task_status()),                            /// ( -- ), print states
+#if USE_PTHREAD
+    CODE("pause", yield()),                                  /// take a breather
+    CODE("join",  IU t = POPI(); SYNC(vm.join(t))),          /// ( task_id -- )
+    CODE("stop", sp = SS; RRESET(); ip = gStop),             /// clear ss, rs, and stop
+    CODE("send",  IU t = POPI(); IU n = POPI(); SYNC(vm.send(t, n))),  /// ( v1 v2 .. vn n tid -- ) pass values onto task's stack
+    CODE("recv",  SYNC(vm.recv())),                          /// ( -- v1 v2 .. vn ) waiting for values passed by sender
+    CODE("bcast", IU n = POPI(); SYNC(vm.bcast(n))),         /// ( v1 v2 .. vn -- )
+    CODE("pull",                                             /// ( tid n -- v1 v2 .. vn )
+         IU t = POPI(); IU n = POPI(); SYNC(vm.pull(t, n))),        
+    CODE("lock",  vm.io_lock()),                             /// ( -- )
+    CODE("unlock",vm.io_unlock()),                           /// ( -- )
+    CODE("ms",    task_pause(POPI())),                       /// ( n -- )
+#else // USE_PTHREAD
+    CODE("pause",                                            /// ( -- )
+         if (vm.id) return doPAUSE(XT_PASS);
+         SYNC(task_pause())),
+    CODE("abort", sp = SS; RRESET(); ip = gStop),            /// clear ss, rs, and stop
+    CODE("ms",                                               /// ( n -- )
+         int n = (int)POPI();
+         if (vm.id) {                                        /// task: sleep without blocking the ring
+             vm.wake = (U32)millis() + (U32)n;
+             return doPAUSE(XT_PASS);                        /// ip is already past 'ms', resumes after it
+         }
+         SYNC(task_pause(n))),                               /// shell: drive the ring for n ms
+#endif // USE_PTHREAD
+#else  // !DO_MULTITASK
+    CODE("ms",    delay(POPI())),                            /// ( n -- )
+#endif // DO_MULTITASK
 #if SIM_TIMER_INTR
     /// @defgroup Timer Interrupt Service
     /// @{
-    CODE("timer", timer_enable(POPI()));                     /// ( f -- )
-    CODE("tmisr", U32 n = POPI(); tmisr_add(n, POPI()));     /// ( token period -- )
-    CODE(".isr",  isr_dump());                               /// ( -- ) list all timer ISR
+    CODE("timer", timer_enable(POPI())),                     /// ( f -- )
+    CODE("tmisr", U32 n = POPI(); tmisr_add(n, POPI())),     /// ( token period -- )
+    CODE(".isr",  isr_dump()),                               /// ( -- ) list all timer ISR
     /// @}
-#endif // !SIM_TIMER_INTR
+#endif // SIM_TIMER_INTR
 #if __ANDROID__
     /// @defgroup Android Sensor Interface
-    /// @{
+     /// @{
     CODE("sense",                                            /// ( n t -- ) n:Android Sensor TypeID sensor, t: period, 0=disable
-         IU t = POPI(); sensor_add(POPI(), t));
+         IU t = POPI(); sensor_add(POPI(), t)),
     CODE("sensor",                                           /// ( a n -- ) a: memory add, num of entries
-         IU n = POPI(); sensor_read((int*)MEM(POPI()), n));
-    CODE("java", native_api(vm));                          /// * android_api (facade to Main)
+         IU n = POPI(); sensor_read((int*)MEM(POPI()), n)),
+    CODE("java", native_api(vm)),                            /// * android_api (facade to Main)
     /// @}
 #endif // __ANDROID__
     /// @defgroup Debug ops
     /// @{
-    CODE("abort", TOS = -DU1; SS.clear(); RS.clear());       /// clear ss, rs
-    CODE("here",  PUSH(HERE));
-    IMMD("'",     IU w = find(word()); if (w) PUSH(w));
-    CODE(".s",    ss_dump(vm, true));
-    CODE("words", words(*BASE));
+    CODE("rank",  PUSH(vm.id)),                              /// ( -- n ) vm/thread id
+    CODE("here",  PUSH(HERE)),                               /// offset of pmem top
+    IMMD("'",     const Code *w = find(WORD());
+         if (w) PUSH(w->is_udf() ? (DU)OFF(w->pfa) : (DU)TOK(w->xt))),   /// udf: body offset, prim: code token
+    CODE(".s",    SPILL(); ss_dump(vm)),
+    CODE("words", words()),
     CODE("see",
-         IU w = find(word()); if (!w) return;
-         pstr(": "); pstr(dict[w]->name);
-         if (IS_UDF(w)) see(dict[w]->pfa, *BASE);
-         else           pstr(" ( built-ins ) ;");
-         dot(CR));
-    CODE("depth", IU i = UINT(SS.idx); PUSH(i));
-    CODE("r",     PUSH(RS.idx));
+         const Code *w = find(WORD());
+         if (w) {
+             pstr(": "); pstr(w->name, CR);
+             if (w->is_udf()) see(TOK(w->xt), *BASE);
+             else             pstr(" ( built-ins ) ;");
+             dot(CR);
+         }),
+    CODE("depth", PUSH(DEPTH)),
+    CODE("r",     PUSH(RDEPTH)),
     CODE("dump",
          U32 n = POPI();
-         mem_dump(POPI(), n, *BASE));
-    CODE("dict",  dict_dump(*BASE));
+         mem_dump(POPI(), n, *BASE)),
+    CODE("dict",  dict_dump()),
     CODE("forget",
-         IU w = find(word()); if (!w) return;               /// bail, if not found
-         IU b = find("boot")+1;
-         if (w > b) {                                       /// clear to specified word
-             pmem.clear(dict[w]->pfa - STRLEN(dict[w]->name));
-             dict.clear(w);
+         const Code *w = find(WORD());                       /// bail, if not found
+         if (w && w->is_udf()) {                             /// clear to specified word
+             pmem.clear((int)((U8*)w->pfa - MEM0) - STRLEN(w->name));
+             for (int i=dict.idx - 1; i >=0; dict.clear(i--)) {
+                 if (dict[i] == w) { dict.clear(i); break; }
+             }
          }
-         else {                                             /// clear to 'boot'
-             pmem.clear(USER_AREA);
-             dict.clear(b);
-         }
-    );
+         else if (w) LOG("%s is built-in\n", w->name);       /// clear to 'boot'
+    ),
     /// @}
     /// @defgroup OS ops
     /// @{
-    IMMD("include", load(vm, word()));                      /// include an OS file
+    IMMD("include",                                         /// include an OS file
+         const char *f = WORD(); SYNC(load(vm, f))),  
     CODE("included",                                        /// include file spec on stack
          POP();                                             /// string length, not used
-         load(vm, (const char*)MEM(POP())));                /// include external file
-    CODE("ok",    mem_stat());
-    CODE("clock", PUSH(millis()));
-    CODE("rnd",   PUSH(RND()));                             /// generate random number
-    CODE("ms",    delay(POPI()));
-#if DO_WASM
-    CODE("JS",    native_api(vm));                          /// Javascript interface
-#else
-    CODE("bye",   vm.state=STOP);
-#endif // DO_WASM
+         const char *f = (const char*)MEM(POP());
+         SYNC(load(vm, f))),                                /// include external file
+    CODE("ok",    mem_stat()),
+    CODE("clock", PUSH(millis())),
+    CODE("rnd",   PUSH(RND())),                             /// generate random number
+    CODE("bye",   if (vm.kind == K_SHELL) vm.state = STOP; ip = gStop),   /// shell: STOP survives doSTOP (it only leaves RUN)
     /// @}
-    CODE("boot",  dict.clear(find("boot") + 1); pmem.clear(sizeof(DU)));
-}
+    CODE("boot",  if (!vm.id) { dict.clear(); pmem.clear(); }),
+};
+constexpr int  g_romsz = sizeof(g_rom)/sizeof(Code);
+///@}
 ///
 ///> init base of xt pointer and xtoff range check
 ///
-#if DO_WASM
-UFP Code::XT0 = 0;       ///< WASM xt is vtable index (0 is min)
-void dict_validate() {}  ///> no need to adjust xt offset base
-
-#else // !DO_WASM
-UFP Code::XT0 = ~0;      ///< init to max value
+#if !XT0_U32
+UFP Code::XT0 = 0;                             ///< init for 32-bit
+#endif // !XT0_U32
+void dict_compile() {                          ///< compile built-in words into dictionary
+#if __SIZEOF_POINTER__ == 8
+    // 1. Grab the full 64-bit runtime address of your first primitive lambda
+    U64 base = (U64)(g_rom[0].xt);
+    
+    // 2. Isolate the top 32 bits (the memory page segment)
+    // Mask out the lower 32 bits so it's ready for a lightning-fast bitwise OR
+#if XT0_U32
+    (void)base;                                /// XT0 is constexpr 0, just verify below
+#else
+    Code::XT0 = base & XT0_MSK;
+#endif
+    
+    // 3. Safety Verification
+    // Ensure ALL primitives reside within this exact same 4GB segment boundary page
+    ///  pmem and the stop cell must share the segment too, or tokens can't be expanded back
+    if ((((UFP)&pmem[0] + E4_PMEM_SZ) & XT0_MSK) != Code::XT0 ||
+        (((UFP)gStop)                 & XT0_MSK) != Code::XT0 ||
+        (((UFP)doSTOP)                & XT0_MSK) != Code::XT0) {
+        ERR("pmem/gStop not in the same 4GB segment as code (use -no-pie, or allocate pmem low)!");
+        exit(1);
+    }
+#endif // __SIZEOF_POINTER__ == 8 
+}
 
 void dict_validate() {
-    /// collect Code::XT0 i.e. xt base pointer
-    UFP max = (UFP)0;
-    for (int i=0; i < dict.idx; i++) {
-        Code *c = dict[i];
-        if ((UFP)c->xt < Code::XT0) Code::XT0 = (UFP)c->xt;
-        if ((UFP)c->xt > max)       max       = (UFP)c->xt;
+    UFP max = 0;
+
+    for (int i = 0; i < g_romsz; i++) {
+        UFP addr = (UFP)g_rom[i].xt;
+        if (addr > max) max = addr;
     }
-    /// check xtoff range
-    max -= Code::XT0;
-    if (max & EXT_FLAG) {                     /// range check
-        LOG_KX("*** Init ERROR *** xtoff overflow max = 0x", max);
-        LOGS("\nEnter 'dict' to verify, and please contact author!\n");
-    }
+    if ((UFP)doSTOP > max) max = (UFP)doSTOP;
+    U64 off = max - Code::XT0;
+
+    LOG("XT0: 0x%zx, OFF: 0x%zx\n", Code::XT0, off);
+    if (off > 0xFFFFFFFFULL)
+        ERR("Execution memory space exceeds 32-bit offset limits!");
 }
-#endif // DO_WASM
 ///====================================================================
 ///
 ///> ForthVM - Outer interpreter
@@ -632,13 +818,23 @@ DU2 parse_number(const char *idiom, int base, int *err) {
 }
 
 void forth_core(VM& vm, const char *idiom) {     ///> aka QUERY
-    vm.state = QUERY;
-    IU w = find(idiom);                  ///> * get token by searching through dict
-    if (w) {                             ///> * word found?
-        if (vm.compile && !IS_IMM(w)) {  /// * in compile mode?
-            add_w(w);                    /// * add to colon word
+    DEBUG("forth_core(%s) ", idiom);
+    
+    const Code *w = find(idiom);                 ///> * get token by searching through dict
+
+    if (w) {                                     ///> * word found?
+        if (vm.compile && !w->is_imm()) {        /// * in compile mode?
+            add_w(w);                            /// * add to colon word
         }
-        else { IP = DU0; CALL(vm, w); }  /// * execute forth word
+        else CALL(vm, *w);                       /// * execute word
+        
+        if ((int)vm.ss.idx < 0) {                /// * underflow guard
+            vm.ss.idx  = 0;
+            vm.compile = false;
+            vm.state   = QUERY;
+            fin_drop();
+            pstr("stack underflow", CR);
+        }
         return;
     }
     /// try as a number
@@ -646,15 +842,21 @@ void forth_core(VM& vm, const char *idiom) {     ///> aka QUERY
     DU  n   = parse_number(idiom, *BASE, &err);
     if (err) {                           /// * not number
         pstr(idiom); pstr("? ", CR);     ///> display error prompt
-        pstr(strerror(err), CR);         ///> and error description
+        if (errno) pstr(strerror(errno), CR); ///> and error description
         vm.compile = false;              ///> reset to interpreter mode
-        vm.state   = STOP;               ///> skip the entire input buffer
+        vm.state   = QUERY;              ///> skip the entire input buffer
+        fin_drop();                      /// * skip the rest of the line
+        return;
     }
+    DEBUG(" => %d\n", n);
     /// is a number
     if (vm.compile) {                    /// * a number in compile mode?
-        add_var(LIT, n);                 ///> add to current word
+        add_xt("_lit");                  ///> add to current word
+        add_du(n);
     }
-    else PUSH(n);                        ///> or, add value onto data stack
+    else {
+        vm.ss.push(n);                   ///> or, add value onto data stack
+    }
 }
 ///====================================================================
 ///
@@ -664,43 +866,57 @@ void forth_init() {
     static bool init    = false;
     if (init) return;                    ///> check dictionary initilized
 
+    pmem = _pmem_buf;
     if (!dict.v || !pmem.v) {
-        LOGS("forth_init memory allocation failed, bail...\n");
+        LOG("forth_init memory allocation failed, %s...\n", "bail");
         exit(0);
     }
     MEM0 = &pmem[0];
+    if ((UFP)MEM0 & 3) { ERR("pmem not 4-byte aligned"); exit(1); }
 
     uvar_init();                         /// * initialize user area
-    t_pool_init();                       /// * initialize thread pool
+    vm_pool_init();                      /// * initialize thread pool
     VM &vm0   = vm_get(0);               /// * initialize main vm
     vm0.state = QUERY;
+    vm0.ip    = (IU*)MEM0;
 
     for (int i = pmem.idx; i < USER_AREA; i+=sizeof(IU)) {
         add_iu(0xffff);                  /// * reserved user area
     }
+    pmem.readonly_below(USER_AREA);      /// * USER_AREA protected
     dict_compile();                      ///> compile dictionary
     dict_validate();                     ///< collect XT0, and check xtoff range
+
+    init = true;
 }
 
 void forth_teardown() {
-    t_pool_stop();
+    vm_pool_stop();
 }
 
 int forth_vm(const char *line, void(*hook)(int, const char*)) {
-    VM &vm = vm_get(0);                                     ///< get main thread
-    if (line[0]=='\0') {                                      /// * empty string
-        isr_serv(vm);                                       /// * service interrupt when input idling
-        delay(10);                                            /// * wait 10ms, TODO: hardcoded
-        return 0;
-    }
+    FORTH_LOCK();                        /// * sessions share the engine
+    VM &vm = vm_get(0);                  ///< get main thread
     fout_setup(hook);
-    fin_setup(line);                                        /// * refresh buffer if not resuming
 
-    string idiom;
-    while (fetch(idiom)) {                                  /// * parse a word
-        forth_core(vm, idiom.c_str());                      /// * outer interpreter
+    if (vm.state == QUERY || vm.state == STOP) {       /// * idle shell: fresh line
+        fin_setup(line);                 /// * tib = line, obuf cleared
+        vm.state = QUERY;
+    }
+    char idiom[E4_IBUF_SZ];
+    if (vm.state == NEST) {
+        nest(vm);                        /// * resume the word that paused
+    }
+    else {
+        while (fetch(idiom, E4_IBUF_SZ)) {
+            forth_core(vm, idiom);
+            if (vm.state == STOP) break; /// * bye
+        }
     }
     if (!vm.compile) ss_dump(vm);
-
-    return vm.state==STOP;
+    
+    FORTH_UNLOCK(vm.compile);
+    
+    return vm.state == STOP;             /// * shell ended (bye)
 }
+
