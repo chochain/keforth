@@ -2,12 +2,13 @@
 #define __EFORTH_SRC_CEFORTH_H
 #include <stdio.h>
 #include <stdint.h>     // uintxx_t
+#include <cinttypes>    // PRIX64
 #include "config.h"     // configuation and cross-platform support
 
 #ifndef XT0_U32
   #if __SIZEOF_POINTER__ == 8
   #define XT0_U32  0      /** 64-bit: build with -DXT0_U32=1 -no-pie to fold XT0 */
-  #else
+  #else 
   #define XT0_U32  1      /** 32-bit target: pointers are already tokens         */
   #endif
 #endif // XT0_U32
@@ -33,7 +34,7 @@ struct List {
         int off = (min * sizeof(T)) % 4;             /// * byte offset if we have 2 cells only
         return off ? min + (4 - off) / sizeof(T) : min;  /// * adjust padding needed
     }
-    static constexpr int G = guard();
+    static constexpr int G = guard(2);               /// clang has to give default value i.e. (2) 
     
     List()  {
         raw = N ? new T[N + G]{} : 0;                ///< 2 guard cells below v[0] for register-window spills
@@ -119,7 +120,6 @@ struct ALIGNAS VM {
     IU       base    = 0;          ///< numeric radix (a pointer)
     bool     compile = false;      ///< compiler flag
     bool     isr     = false;      ///< interrupt servicing flag
-    
     vm_kind  kind    = K_TASK;     ///< what this VM is (set once, never used as state)
 
 #if DO_MULTITASK
@@ -156,10 +156,10 @@ struct ALIGNAS VM {
     int         fb      = 0;       ///< output chunks sent for the current line
     const char *tib     = NULL;    ///< input cursor, parked here while swapped out
     char       *tbuf    = NULL;    ///< owned copy of the current line
-    uint32_t    key     = 0;       ///< owner: browser-tab id (0 = none)
-    uint32_t    last    = 0;       ///< millis() of last release, for LRU eviction
+    U32         key     = 0;       ///< owner: browser-tab id (0 = none)
+    U32         last    = 0;       ///< millis() of last release, for LRU eviction
     bool        busy    = false;   ///< a request is in flight on this VM
-    uint32_t    spin    = 0;
+    U32         spin    = 0;
     
 #endif // USER_PTHREAD
 #endif // DO_MULTITASK
@@ -234,7 +234,7 @@ struct  Ret        { IU *ip; DU *sp; DU tos; };
 #else // E4_TRAMP
 #define XT_RET     void*
 #endif // E4_TRAMP
-typedef XT_RET     (*FPTR)(IU *ip, DU *sp, ARGS, VM &vm); ///< trampoline or tail-call (returns NEXT)
+typedef XT_RET     (E4_CC *FPTR)(XT_ARGS); ///< trampoline or tail-call (returns NEXT)
 ///@}
 ///@name Code flag masking options
 ///@{
@@ -304,7 +304,7 @@ struct Code {
 ///@note - a lambda without capture can degenerate into a function pointer
 ///@{
 constexpr Code rom_code(const char *name, FPTR fp, U8 im) {
-    return { name, fp, im }; // Code(name, fp, im);
+    return { name, fp, im }; /// => Code(name, fp, im);
 }
 
 // External hardware dictionary configuration registers
@@ -320,32 +320,33 @@ extern       List<U8,    0>          pmem;
 ///@name lambda-based Forth NEXT implementation
 ///@{
 #if XT0_U32
-#define NEXT_FP  ((FPTR)(UFP)(*ip++))
-#else  // XT0_U32
-#define NEXT_FP  ((FPTR)(Code::XT0 | (UFP)*ip++))
+  #define NEXT_FP  ((FPTR)(UFP)(*ip++))
+#elif E4_XT0
+  #define NEXT_FP  ((FPTR)(xt0 | (UFP)(*ip++)))
+#else // !E4_XT0
+  #define NEXT_FP  ((FPTR)(Code::XT0 | (UFP)(*ip++)))
 #endif // XT0_U32
-#if E4_TRAMP
-#define NEXT()   ({ return Ret{ ip, sp, PASS }; })             /** back to trampoline */
-#else  // E4_TRAMP
-#define NEXT()   ({ FPTR fp = NEXT_FP; return fp(XT_PASS); })  /** true tail call */
-#endif // E4_TRAMP
 
-#define CODE(n, g)                                              \
-    rom_code(n, [](XT_ARGS)                                     \
-        _INLINE_ -> XT_RET{ g; NEXT(); }, (U8)0)
-#define IMMD(n, g)                                              \
-    rom_code(n, [](XT_ARGS)                                     \
-        _INLINE_ -> XT_RET{ g; NEXT(); }, (U8)IMM_ATTR)
+#if E4_TRAMP
+  #define NEXT()   ({ return Ret{ ip, sp, PASS }; })
+#else // !E4_TRAMP
+  #define NEXT()   ({ FPTR fp = NEXT_FP; return fp(XT_PASS); })
+#endif // !E4_TRAMP
+
+#define CODE(n, g) \
+    rom_code(n, [](XT_ARGS) E4_CC _INLINE_ -> XT_RET { g; NEXT(); }, (U8)0)
+#define IMMD(n, g) \
+    rom_code(n, [](XT_ARGS) E4_CC _INLINE_ -> XT_RET { g; NEXT(); }, (U8)IMM_ATTR)
 ///@}
 ///@name Multitasking support
 ///@{
 VM&  vm_get(int id=0);                    ///< get a VM with given id
 void uvar_init();                         ///< setup user area
 
-#if DO_MULTITASK
 void vm_pool_init();                      ///< initialize thread pool
 void vm_pool_stop();                      ///< stop thread pool
 
+#if DO_MULTITASK
 int  task_create(IU pfa);                 ///< create a VM starting on pfa
 void task_start(int tid);                 ///< start a task with given task/VM id
 int  task_state(int tid);                 ///< return the state of a task
@@ -365,8 +366,6 @@ void    forth_unlock(bool vm0=false);
 #define isr_serv(vm)
 
 #else   // !DO_MULTITASK
-#define vm_pool_init()
-#define vm_pool_stop()
 #define FORTH_LOCK()
 #define FORTH_UNLOCK(f)
 
@@ -428,7 +427,6 @@ void spaces(int n);                                      ///< show spaces
 void dot(io_op op, DU v=DU0, int base=10);               ///< print literals
 void dotr(int w, DU v, int base=10, bool u=false);       ///< print fixed width literals
 void pstr(const char *str, io_op op=SPCS);               ///< print string
-
 ///@}
 ///@name Debug functions
 ///@{
@@ -440,12 +438,11 @@ void dict_dump();                         ///< dump dictionary
 void mem_dump(U32 addr, IU sz, int base); ///< dump memory frm addr...addr+sz
 void mem_stat();                          ///< display memory statistics
 ///@}
-#if __ANDROID__
 ///@name Android interface
+///@{
 void native_api(VM &vm);
 void android_api(const char *cmd);
 void sensor_add(int type_id, int period); ///< enable Android Sensor fetched at period ms
 void sensor_read(int *data, int len);     ///< fetch sensors data
 ///@}
-#endif // __ANDROID__
 #endif // __EFORTH_SRC_CEFORTH_H
