@@ -13,8 +13,9 @@ android {
 		versionName '1.0'
 		externalNativeBuild {
 			cmake {
-				cppFlags '-std=c++17', '-O3', '-Wall', '-falign-functions=2',
-					'-fomit-frame-pointer',
+				cppFlags '-std=c++17', '-O2', '-Wall', '-falign-functions=2',
+                    '-DXT0_U32=0', '-DE4_TRAMP=0', '-DE4_NOS=0', '-DE4_RTOP=1',
+					'-fcf-protection=none', '-fomit-frame-pointer',
 					'-fno-stack-check', '-fno-stack-protector',
 					'-ffast-math',
 					'-funroll-loops',
