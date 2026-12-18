@@ -23,7 +23,7 @@ import com.gnii.keforth.R;
 import com.gnii.keforth.ui.*;
 
 public class MainActivity extends AppCompatActivity implements JavaCallback {
-    static final String APP_NAME   = "keForth v1.0";
+    static final String APP_NAME   = "keForth v2.0";
     static {
         System.loadLibrary("ceforth");
     }
