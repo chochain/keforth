@@ -389,12 +389,12 @@ void words() {
         if (nm[len-1] != ' ') {
 #endif // CC_DEBUG > 1
             sz += len + 2;
-            fout("  %s", nm);
+            fout("%s  ", nm);
         }
-        if (sz > WIDTH) {
-            sz = 0;
-            fout_flush('\n');
-        }
+//        if (sz > WIDTH) {
+//            sz = 0;
+//            fout_flush('\n');
+//        }
     };
     int sz = 0;
     for (int i = 0; i < g_romsz;  ++i) blip(sz, i, g_rom[i]);
@@ -458,8 +458,7 @@ void dict_dump() {
 extern std::map<IU, std::pair<std::atomic<U32>, U32>> isr;
 void isr_dump() {
     for (auto &[w, v] : isr) {
-        fout << "[" << w << "] " << dict[w]->name
-             << " period= " << v.second << "ms" << ENDL;
+        fout("[%d] %s period= %d ms\n", w, dict[w]->name, v.second);
     }
 }
 #endif // SIM_TIMER_INTR
