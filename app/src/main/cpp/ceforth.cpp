@@ -51,9 +51,11 @@ alignas(16) static U8 _pmem_buf[E4_PMEM_SZ]; ///< static to ensure alignment
 #define HERE_PTR  ((IU*)&pmem[HERE])
 #define HERE_TGT  (TOK(HERE_PTR))                  /**< token (pointer) of current pmem position */
 #if XT0_U32
-#define ADDR(t)   ((UFP)(IU)(t))                   /**< 32-bit token => address (the only place XT0 appears) */
-#else  // !XT0_U32
-#define ADDR(t)   (Code::XT0 | (UFP)(IU)(t))
+  #define ADDR(t)   ((UFP)(IU)(t))                 /**< 32-bit token => address (the only place XT0 appears) */
+#elif E4_XT0
+  #define ADDR(t)   (xt0 | (UFP)(IU)(t))
+#else // !E4_X0
+  #define ADDR(t)   (Code::XT0 | (UFP)(IU)(t))
 #endif // XT0_U32
 #define TOK(p)    ((IU)Code::Token((void*)(p)))    /**< address => 32-bit token                 */
 ///
@@ -199,7 +201,7 @@ void s_quote(XT_REFS, bool dotq=false) {
 ///          * 32-bit Param pointer   Ir/Dr = 3.2M/0.9M (899ms)
 ///          * 32-bit Param ref       Ir/Dr = 3.1M/0.8M (843ms)
 ///
-XT_RET doSTOP(XT_ARGS) {
+E4_CC XT_RET doSTOP(XT_ARGS) {
     if (vm.state == RUN) VM_IDLE(vm); /// * RUN -> QUERY (shell/session) or STOP (task)
 #if E4_TRAMP
     IP = 0;                           /// * vm.IP = 0 stops the VM
@@ -222,7 +224,7 @@ XT_RET doSTOP(XT_ARGS) {
 IU gStop[] = { TOK(doSTOP) };         ///< tempoline sentinal
 
 #if DO_MULTITASK
-XT_RET doPAUSE(XT_ARGS) {
+E4_CC XT_RET doPAUSE(XT_ARGS) {
     vm.state = vm.wake ? HOLD : NEST; /// * RUN -> HOLD (ms) or NEST (pause)
 #if E4_TRAMP
     IP = ip;                          /// run() must not clobber IP (see below)
@@ -302,14 +304,16 @@ static void run(XT_ARGS) {            ///< reference C trampoline
 ///> common launcher: load VM state into registers, run fp, let doSTOP/doPAUSE spill back
 static _INLINE_ void launch(VM &vm, FPTR fp, IU *ip) {
     vm.state = RUN;                 /// * a slice is executing
-    
+#if E4_XT0
+    UFP xt0  = Code::XT0;           ///< loaded ONCE from RAM at slice entry
+#endif // E4_XT0
     DU *sp  = SS + SP;
     DU  tos = TOS;                  /// Direct load. Unguarded garbage behavior if empty
 #if E4_NOS
-    DU  nos = NOS;
+    DU  nos  = NOS;
 #endif // E4_NOS
 #if E4_RTOP
-    DU *rp  = RS + RP;
+    DU *rp   = RS + RP;
 #endif // E4_RTOP
 
 #if E4_TRAMP
@@ -321,18 +325,18 @@ static _INLINE_ void launch(VM &vm, FPTR fp, IU *ip) {
 #endif // E4_RTOP
     
 #else  // !E4_TRAMP
-    fp(XT_PASS);                    /// * the whole word chain runs by tail calls; doSTOP returns
-    
+    fp(XT_PASS);                    /// * the whole word chain runs by tail calls;
+                                    /// * doSTOP returns
 #endif // E4_TRAMP
 }
 
-void nest(VM& vm) {                 ///< inner-interpreter i.e. doLIST
+void nest(VM& vm) {
     if (!IP) {                      /// * nothing to resume
         VM_IDLE(vm);
         return;
     }
     IU  *ip = IP;
-    FPTR fp = NEXT_FP;              /// * consumes *ip++
+    FPTR fp = (FPTR)(Code::XT0 | (UFP)*ip++);     /// * adjust ip
     DEBUG("nest(%08x) sp%d, rp%d\n", *ip, DEPTH, (int)RDEPTH);
     
     launch(vm, fp, ip);
@@ -695,7 +699,7 @@ constexpr Code g_rom[] = {
          IU t = POPI(); sensor_add(POPI(), t)),
     CODE("sensor",                                           /// ( a n -- ) a: memory add, num of entries
          IU n = POPI(); sensor_read((int*)MEM(POPI()), n)),
-    CODE("java", native_api(vm)),                            /// * android_api (facade to Main)
+//    CODE("java", native_api(vm)),                            /// * android_api (facade to Main)
     /// @}
 #endif // __ANDROID__
     /// @defgroup Debug ops
@@ -773,7 +777,7 @@ void dict_compile() {                          ///< compile built-in words into 
     if ((((UFP)&pmem[0] + E4_PMEM_SZ) & XT0_MSK) != Code::XT0 ||
         (((UFP)gStop)                 & XT0_MSK) != Code::XT0 ||
         (((UFP)doSTOP)                & XT0_MSK) != Code::XT0) {
-        ERR("pmem/gStop not in the same 4GB segment as code (use -no-pie, or allocate pmem low)!");
+        LOG("pmem/gStop %p %p %p not in the same 4GB segment as code %lx (use -no-pie, or allocate pmem low)!", &pmem[0], gStop, doSTOP, Code::XT0);
         exit(1);
     }
 #endif // __SIZEOF_POINTER__ == 8 
@@ -789,7 +793,7 @@ void dict_validate() {
     if ((UFP)doSTOP > max) max = (UFP)doSTOP;
     U64 off = max - Code::XT0;
 
-    LOG("XT0: 0x%zx, OFF: 0x%zx\n", Code::XT0, off);
+    LOG("XT0: 0x%zx, OFF: 0x%" PRIX64 "\n", Code::XT0, off);
     if (off > 0xFFFFFFFFULL)
         ERR("Execution memory space exceeds 32-bit offset limits!");
 }
