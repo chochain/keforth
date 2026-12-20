@@ -440,7 +440,7 @@ void mem_stat();                          ///< display memory statistics
 ///@}
 ///@name Android interface
 ///@{
-void native_api(VM &vm);
+void native_api(VM &vm, const char *fmt);
 void android_api(const char *cmd);
 void sensor_add(int type_id, int period); ///< enable Android Sensor fetched at period ms
 void sensor_read(int *data, int len);     ///< fetch sensors data
