@@ -111,6 +111,10 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
         forth.process("");
     }
 
+    public void onBlit(int y, int[] pixels) {
+        logo.blitRow(y, pixels);
+    }
+
     private void handleJavaAPI(String msg) {
         final String rx = "\\s+(?=(?:[^']*'[^']*')*[^']*$)"; ///< regex single quotes
         String[] ops = msg.split(rx);                        ///< parse parameters
@@ -121,6 +125,8 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
 //        out.debug(msg+"\n");
         switch (ops[0]) {                                    ///< Java command dispatcher
         case "logo":
+// ++Let Elogo.process(ops) handle "logo init <w> <h>"
+
 //            out.debug(logo.status()+"\n");
             logo.process(ops);
 //            out.debug(logo.status()+"\n");
