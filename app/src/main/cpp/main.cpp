@@ -37,6 +37,9 @@ jmethodID gTimerTickID = nullptr;            ///< onNativeTick()
 jobject   gForthObj    = nullptr;            ///< Eforth Activity object
 jmethodID gForthPostID = nullptr;            ///< onNativeForth(rst)
 jmethodID gJavaCmdID   = nullptr;            ///< handleJavaAPI(cmd)
+jmethodID gJavaBlitID = nullptr;
+jintArray gBlitRow    = nullptr;
+int       gBlitCap    = 0;
 
 void android_main(struct android_app *app) {
     sensor_engine_start(app);
@@ -49,11 +52,30 @@ void android_tick() {                        ///< timer callback (called by cefo
     gJVM->DetachCurrentThread();
 }
 
-void js_call(const char *cmd) {              ///< Java "scripting" API
+extern "C" void js_call(const char *cmd) {   ///< Java "scripting" API
     JNIEnv *env;
     gJVM->GetEnv((void**)&env, JNI_VERSION_1_6);
     env->CallVoidMethod(
             gForthObj, gJavaCmdID, env->NewStringUTF(cmd));
+}
+
+// Binary row blit callable from Forth:
+extern "C" void js_blit(int y, const int32_t *pixels, int len) {
+    JNIEnv *env = nullptr;
+    if (!gJVM || gJVM->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
+
+    // Allocate or grow reusable jintArray only when row width changes
+    if (len > gBlitCap) {
+        if (gBlitRow != nullptr) env->DeleteGlobalRef(gBlitRow);
+        jintArray tmp = env->NewIntArray(len);
+        gBlitRow = (jintArray)env->NewGlobalRef(tmp);
+        env->DeleteLocalRef(tmp);
+        gBlitCap = len;
+    }
+
+    // Copy 32-bit ARGB pixels straight from Forth pmem into Java int[]
+    env->SetIntArrayRegion(gBlitRow, 0, len, reinterpret_cast<const jint*>(pixels));
+    env->CallVoidMethod(gForthObj, gJavaBlitID, (jint)y, gBlitRow);
 }
 
 extern "C"
@@ -79,6 +101,7 @@ extern "C"
         jclass cb = env->GetObjectClass(gForthObj);
         gForthPostID = env->GetMethodID(cb, "onNativeForthFeedback", "(Ljava/lang/String;)V");
         gJavaCmdID   = env->GetMethodID(cb, "onNativeJavaCmd", "(Ljava/lang/String;)V");
+        gJavaBlitID  = env->GetMethodID(cb, "onNativeBlit", "(I[I)V");
         env->DeleteLocalRef(cb);
 
         forth_init();
