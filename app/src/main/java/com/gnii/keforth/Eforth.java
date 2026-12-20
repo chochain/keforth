@@ -56,12 +56,15 @@ public class Eforth extends Thread {
                 if (!cmd.isEmpty()) {            /// * echo on UI thread
                     sys.out.log(cmd+"\n");
                 }
-                if (USE_JNI_FORTH == 0) {
+                if (USE_JNI_FORTH == 1) {
+                    jniOuter(cmd);               /// * call JNI Forth outer interpreter
+                }
+                else {
                     io.rescan(cmd);              /// * update input stream
                     while (io.readline()) {      /// * fetch line-by-line
                         if (!vm.outer()) break;  /// * call Java Forth outer interpreter
                     }
-                } else jniOuter(cmd);            /// * call JNI Forth outer interpreter
+                }
             }
         };
         Looper.loop();
@@ -77,6 +80,10 @@ public class Eforth extends Thread {
     public void onNativeForthFeedback(String rst) {
 //        main.onPost(PostType.PRINT, rst);
         sys.out.print(rst);                      /// * update UI directly
+    }
+
+    public void onNativeBlit(int y, int[] pixels) {
+        main.onBlit(y, pixels);   // Forward directly to MainActivity / Elogo
     }
 
     public void onNativeJavaCmd(String cmd) {    /// * proxy to main (UI) thread
