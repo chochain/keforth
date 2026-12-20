@@ -699,7 +699,14 @@ constexpr Code g_rom[] = {
          IU t = POPI(); sensor_add(POPI(), t)),
     CODE("sensor",                                           /// ( a n -- ) a: memory add, num of entries
          IU n = POPI(); sensor_read((int*)MEM(POPI()), n)),
-//    CODE("java", native_api(vm)),                            /// * android_api (facade to Main)
+    CODE("java", POP();                                      /// ( params addr u -- )
+         const char *fmt = (const char*)MEM(POP());
+         SYNC(native_api(vm, fmt))),                         /// * android_api (facade to Main)
+    CODE("blit",                                             /// ( addr len y -- )
+         int y   = (int)POPI();
+         int len = (int)POPI();
+         const int32_t *pix = (const int32_t*)MEM(POPI());
+         js_blit(y, pix, len)),    
     /// @}
 #endif // __ANDROID__
     /// @defgroup Debug ops
