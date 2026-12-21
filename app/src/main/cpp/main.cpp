@@ -60,7 +60,7 @@ extern "C" void js_call(const char *cmd) {   ///< Java "scripting" API
 }
 
 // Binary row blit callable from Forth:
-extern "C" void js_blit(int y, const int32_t *pixels, int len) {
+extern "C" void js_blit(int y, const int32_t *pix, int len) {
     JNIEnv *env = nullptr;
     if (!gJVM || gJVM->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
 
@@ -74,7 +74,7 @@ extern "C" void js_blit(int y, const int32_t *pixels, int len) {
     }
 
     // Copy 32-bit ARGB pixels straight from Forth pmem into Java int[]
-    env->SetIntArrayRegion(gBlitRow, 0, len, reinterpret_cast<const jint*>(pixels));
+    env->SetIntArrayRegion(gBlitRow, 0, len, reinterpret_cast<const jint*>(pix));
     env->CallVoidMethod(gForthObj, gJavaBlitID, (jint)y, gBlitRow);
 }
 
