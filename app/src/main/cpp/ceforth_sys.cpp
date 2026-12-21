@@ -467,9 +467,6 @@ void isr_dump() {
 ///
 ///> Native Web Formatter API
 ///
-/// *Note: see ceforth_sys#_format
-extern "C" { void js_call(const char *ops); }   ///< JNI call
-
 void native_api(VM &vm, const char *fmt) {      ///> ( p1 p2 .. pn -- )
     // 1. Scan format string to count specifiers and pop arguments in LIFO order
     DU args[16];                                // Enough for any Logo/Java API call
