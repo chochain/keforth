@@ -9,4 +9,5 @@ public interface JavaCallback {
         LOG, DEBUG, PRINT, FORTH, JAVA
     }
     void onPost(PostType tid, String msg);
+    void onBlit(int y, int[] pixels);
 }
