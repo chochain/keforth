@@ -4,6 +4,7 @@
 ///
 package com.gnii.keforth;
 
+import android.graphics.Bitmap;
 import android.view.ViewGroup;
 import android.widget.LinearLayout.LayoutParams;
 
