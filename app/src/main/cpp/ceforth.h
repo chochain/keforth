@@ -440,6 +440,10 @@ void mem_stat();                          ///< display memory statistics
 ///@}
 ///@name Android interface
 ///@{
+extern "C" {                              ///< raw C interfaces
+    void js_call(const char *ops);
+    void js_blit(int y, const int32_t *pix, int len);
+}
 void native_api(VM &vm, const char *fmt);
 void android_api(const char *cmd);
 void sensor_add(int type_id, int period); ///< enable Android Sensor fetched at period ms
