@@ -26,6 +26,7 @@ import androidx.annotation.NonNull;
 public class Logo2 extends View {
     private Bitmap        sfc;                     ///< bitmap for path surface
     private Bitmap        eve;                     ///< bitmap for turtle cursor
+    private Bitmap        raw;                     ///< bitmap for direct JNI pixels
     private Engine        core;                    ///< Logo logic
     private Blip          blip;                    ///< Renderer
 
@@ -58,11 +59,17 @@ public class Logo2 extends View {
         reset(w, h);
     }
 
+    public void setBitmap(Bitmap bmp) {
+        this.raw = bmp;
+        postInvalidate();
+    }
+
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
-        canvas.drawBitmap(sfc, 0, 0, null);
-        canvas.drawBitmap(eve, 0, 0, null);
+        if (raw != null) canvas.drawBitmap(raw, 0, 0, null);
+        if (sfc != null) canvas.drawBitmap(sfc, 0, 0, null);
+        if (eve != null) canvas.drawBitmap(eve, 0, 0, null);
     }
     
     public String to_s() {
