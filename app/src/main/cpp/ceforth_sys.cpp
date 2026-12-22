@@ -465,9 +465,9 @@ void isr_dump() {
 
 ///====================================================================
 ///
-///> Native Web Formatter API
+///> Native Messaging/LVGL/Javascript API
 ///
-void native_api(VM &vm, const char *fmt) {      ///> ( p1 p2 .. pn -- )
+void native_api(VM &vm, const char *fmt, void(*callback)(void *msg)) { ///> ( p1 p2 .. pn -- )
     // 1. Scan format string to count specifiers and pop arguments in LIFO order
     DU args[16];                                // Enough for any Logo/Java API call
     int argc = 0;
@@ -482,9 +482,9 @@ void native_api(VM &vm, const char *fmt) {      ///> ( p1 p2 .. pn -- )
     }
 
     // 2. Single forward pass to format into pad cleanly
-    char pad[512];
-    char *out = pad;
-    char *end = pad + sizeof(pad) - 1;
+    char buf[E4_OBUF_SZ];
+    char *out = buf;
+    char *end = buf + sizeof(buf) - 1;
     int idx = 0;
 
     for (const char *p = fmt; *p && out < end; p++) {
@@ -518,6 +518,7 @@ void native_api(VM &vm, const char *fmt) {      ///> ( p1 p2 .. pn -- )
         if (n > 0) out += (n < end - out) ? n : (end - out);
     }
     *out = '\0';
-    js_call(pad);
+    
+    callback(buf);
 }
 
