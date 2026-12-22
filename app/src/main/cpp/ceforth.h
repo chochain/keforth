@@ -153,7 +153,7 @@ void mem_stat();                          ///< display memory statistics
 ///@name Native API interface
 ///@{
 extern "C" {                              ///< raw C interfaces
-    void js_call(const char *ops);
+    void js_call(void *ops);
     void js_blit(int y, const int32_t *pix, int len);
 }
 void native_api(VM &vm, const char* fmt, void(*callback)(void *msg));
