@@ -12,11 +12,11 @@
 #define USE_FLOAT       0               /**< support floating point */
 #define DO_MULTITASK    0               /**< support multitasking   */
 #define SIM_TIMER_INTR  (!DO_MULTITASK) /**< fake timer interrupt   */
-#ifdef COOP
-#define USE_PTHREAD     0               /**< pthread or cooperative */
-#else  // !COOP
-#define USE_PTHREAD     (DO_MULTITASK)
-#endif // COOP
+#if DO_MULTITASK && !defined(COOP)
+#define USE_PTHREAD     1               /**< pthread or cooperative */
+#else  // !(DO_MULTITASK && !defined(COOP))
+#define USE_PTHREAD     0
+#endif // DO_MULTITASK && !defined(COOP)
 ///@}
 ///@name Memory block configuation
 ///@{
