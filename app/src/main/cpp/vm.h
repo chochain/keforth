@@ -58,6 +58,7 @@ struct ALIGNAS VM {
     vm_state state   = STOP;       ///< VM status
     IU       base    = 0;          ///< numeric radix (a pointer)
     bool     compile = false;      ///< compiler flag
+    bool     isr     = false;      ///< interrupt flag
     vm_kind  kind    = K_TASK;     ///< what this VM is (set once, never used as state)
 
 #if DO_MULTITASK
@@ -108,11 +109,10 @@ struct ALIGNAS VM {
 ///@{
 VM&  vm_get(int id=0);                    ///< get a VM with given id
 void uvar_init();                         ///< setup user area
-
-#if DO_MULTITASK
 void vm_pool_init();                      ///< initialize thread pool
 void vm_pool_stop();                      ///< stop thread pool
 
+#if DO_MULTITASK
 int  task_create(IU pfa);                 ///< create a VM starting on pfa
 void task_start(int tid);                 ///< start a task with given task/VM id
 int  task_state(int tid);                 ///< return the state of a task
@@ -128,12 +128,16 @@ void    forth_unlock(bool vm0=false);
 #define FORTH_LOCK()     forth_lock(-1)
 #define FORTH_UNLOCK(f)  forth_unlock(f)
 #endif  // USE_PTHREAD
+#define isr_serv(vm)
 
 #else   // !DO_MULTITASK
-#define vm_pool_init()
-#define vm_pool_stop()
 #define FORTH_LOCK()
 #define FORTH_UNLOCK(f)
+
+void    timer_enable(int f);               ///< 1:enable, 0:disable timer
+void    tmisr_add(int period, int w);      ///< add dict[w] as ISR
+void    isr_dump();                        ///< dump ISR list
+void    isr_serv(VM &vm);
 
 #endif // DO_MULTITASK
 ///@}
