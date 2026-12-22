@@ -29,9 +29,9 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
     # List C/C++ source files with relative paths to this CMakeLists.txt.
         main.cpp
         ceforth.cpp
-        ceforth_sys.cpp
-        ceforth_task.cpp
-        ceforth_coop.cpp
+        sys.cpp
+        task.cpp
+        coop.cpp
         sensor.cpp
 )
 

@@ -27,11 +27,13 @@ void isr_serv(VM &vm) {
     while (!_que.empty()) {
         int w = _que.front(); _que.pop();
         vm.isr = true;
-        vm.rs.push(vm.ip);         /// * keep IP
-        vm.rs.push(DU0);           /// * setup ISR stackframe
-        vm.ip = dict[w]->pfa;
+/*        
+        RS[RP++] = *IP;            /// * keep IP
+        RS[RP++] = TOK(gStop);     /// * setup ISR stackframe
+        IP = (IU*)dict[w]->xt;
         nest(vm);
-        vm.ip  = vm.rs.pop();      /// * restore IP
+        IP = (IU*)RS[--RP];        /// * restore IP
+*/
         vm.isr = false;
     }
 }
@@ -378,6 +380,5 @@ void VM::io_unlock() {
     io_busy = false;                 /// * unlock
     NOTIFY(cv_io);
 }
-
 #endif // USE_PTHREAD
 #endif // DO_MULTITASK
