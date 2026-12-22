@@ -52,11 +52,11 @@ void android_tick() {                        ///< timer callback (called by cefo
     gJVM->DetachCurrentThread();
 }
 
-extern "C" void js_call(const char *cmd) {   ///< Java "scripting" API
+extern "C" void js_call(void *cmd) {   ///< Java "scripting" API
     JNIEnv *env;
     gJVM->GetEnv((void**)&env, JNI_VERSION_1_6);
     env->CallVoidMethod(
-            gForthObj, gJavaCmdID, env->NewStringUTF(cmd));
+        gForthObj, gJavaCmdID, env->NewStringUTF((const char*)cmd));
 }
 
 // Binary row blit callable from Forth:
