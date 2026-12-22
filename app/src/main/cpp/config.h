@@ -3,6 +3,7 @@
 ///
 #ifndef __EFORTH_SRC_CONFIG_H
 #define __EFORTH_SRC_CONFIG_H
+#include <cstdint>
 ///
 ///@name Conditional compililation options
 ///@}
@@ -146,11 +147,14 @@ typedef int32_t         DU;
 #define PASS      NPAS
 #endif // E4_RTOP
 
-#if defined(__clang__) && __has_attribute(preserve_none) && (defined(__x86_64__) || defined(__aarch64__))
-  #define E4_CC       __attribute__((preserve_none))
-#else
-  #define E4_CC
-#endif
+#ifndef XT0_U32
+  #if __SIZEOF_POINTER__ == 8
+  #define XT0_U32  0      /** 64-bit: build with -DXT0_U32=1 -no-pie to fold XT0 */
+  #else 
+  #define XT0_U32  1      /** 32-bit target: pointers are already tokens         */
+  #endif
+#endif // XT0_U32
+#define XT0_MSK  0xFFFFFFFF00000000ULL
 
 #ifndef E4_XT0
   #if !XT0_U32
@@ -167,6 +171,16 @@ typedef int32_t         DU;
     #define E4_XT0    0   // 32-bit or -no-pie: XT0 is constexpr 0, no register needed
   #endif // !XT0_U32
 #endif // E4_XT0
+///@}
+///@name short-hand for parameter listing
+///@{
+class VM;
+
+#if defined(__clang__) && __has_attribute(preserve_none) && (defined(__x86_64__) || defined(__aarch64__))
+  #define E4_CC       __attribute__((preserve_none))
+#else
+  #define E4_CC
+#endif
 
 #if E4_XT0
 #define XT_ARGS    IU *ip, DU *sp, ARGS, VM &vm, UFP xt0
@@ -177,7 +191,20 @@ typedef int32_t         DU;
 #define XT_REFS    IU *&ip, DU *&sp, REFS, VM &vm         /** helper by reference */
 #define XT_PASS    ip, sp, PASS, vm                       /** forward as-is       */
 #endif // E4_XT0
-
+///@}
+///@name return types for trampoline/tailcall control
+///@{
+#if E4_TRAMP
+#if E4_RTOP
+struct  Ret        { IU *ip; DU *sp; DU tos; DU *rp; };
+#else  // E4_RTOP
+struct  Ret        { IU *ip; DU *sp; DU tos; };
+#endif // E4_RTOP
+#define XT_RET     Ret
+#else // E4_TRAMP
+#define XT_RET     void*
+#endif // E4_TRAMP
+typedef XT_RET     (E4_CC *FPTR)(XT_ARGS); ///< trampoline or tail-call (returns NEXT)
 ///@}
 ///@name String comparison
 ///@{
