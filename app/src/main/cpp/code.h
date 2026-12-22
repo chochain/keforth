@@ -1,25 +1,3 @@
-#ifndef __EFORTH_SRC_CODE_H
-#define __EFORTH_SRC_CODE_H
-#include "config.h"
-///
-///@name Code flag masking options
-///@{
-#define UDF_ATTR   0x0001   /** user defined word    */
-#define IMM_ATTR   0x0002   /** immediate word       */
-#define EXT_FLAG   0x8000   /** prim/xt/pfa selector */
-#define UDF_DICT   0x8000   /** user defined word    */
-///@}
-///@name Forth 32-bit/64-bit token unpacking (cross-bit portability)
-///@{
-#if XT0_U32
-  #define NEXT_FP  ((FPTR)(UFP)(*ip++))
-#elif E4_XT0
-  #define NEXT_FP  ((FPTR)(xt0 | (UFP)(*ip++)))
-#else // !E4_XT0
-  #define NEXT_FP  ((FPTR)(Code::XT0 | (UFP)(*ip++)))
-#endif // XT0_U32
-///@}
-///@name Code class
 ///@brief - basic struct of dictionary entries
 ///
 ///  1. name is the pointer to word name string
@@ -44,6 +22,29 @@
 ///  +---------+---------+--------+
 ///            |   pfa   |
 ///            +---------+
+///
+#ifndef __EFORTH_SRC_CODE_H
+#define __EFORTH_SRC_CODE_H
+#include "config.h"
+///
+///@name Code flag masking options
+///@{
+#define UDF_ATTR   0x0001   /** user defined word    */
+#define IMM_ATTR   0x0002   /** immediate word       */
+#define EXT_FLAG   0x8000   /** prim/xt/pfa selector */
+#define UDF_DICT   0x8000   /** user defined word    */
+///@}
+///@name Forth 32-bit/64-bit token unpacking (cross-bit portability)
+///@{
+#if XT0_U32
+  #define NEXT_FP  ((FPTR)(UFP)(*ip++))
+#elif E4_XT0
+  #define NEXT_FP  ((FPTR)(xt0 | (UFP)(*ip++)))
+#else // !E4_XT0
+  #define NEXT_FP  ((FPTR)(Code::XT0 | (UFP)(*ip++)))
+#endif // XT0_U32
+///@}
+///@name Code class
 ///@{
 /// @brief Unified Function Pointer signature for the Direct-Threaded Continuation Trampoline
 /// @param vm Context reference tracking task-isolated persistent structures
