@@ -1,27 +1,5 @@
-#ifndef __EFORTH_SRC_VM_H
-#define __EFORTH_SRC_VM_H
-#include "config.h"
-#include "list.h"       // List class - no dependency to STL
-
-#if DO_MULTITASK
-#if (ARDUINO || ESP32)
-#define  E4_FREERTOS  1
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
-typedef  SemaphoreHandle_t     R_MUTEX;
-
-#else // !(ARDUINO || ESP32): x86, ARM Linux, macOS...
-#define  E4_FREERTOS  0
-#include <mutex>
-#include <condition_variable>
-typedef  std::recursive_timed_mutex R_MUTEX;
-typedef  std::mutex                 MUTEX;
-typedef  std::condition_variable    COND_VAR;
-
-#endif // (ARDUINO || ESP32)
-#endif // DO_MULTITASK
 ///
-///> VM state machine (one machine; forth_run()'s RUN_* result is just this state seen after a slice)
+///@brief - VM state machine (one machine; forth_run()'s RUN_* result is just this state seen after a slice)
 ///
 ///   STOP   slot free, or a task that finished
 ///   HOLD   not runnable now: created-not-started (wake==0), sleeping until wake (wake!=0), or waiting for a message
@@ -38,10 +16,31 @@ typedef  std::condition_variable    COND_VAR;
 ///   What a VM *is* never changes the machine: it is vm.kind, set once at creation.
 ///   'bye' ends the VM's run: a shell is left in STOP (forth_vm reports it), a task finishes, a session ends its word.
 ///
-///====================================================================
+#ifndef __EFORTH_SRC_VM_H
+#define __EFORTH_SRC_VM_H
+#include "config.h"
+#include "list.h"       // List class - no dependency to STL
 ///
-///> VM context (single task)
-///
+///@name Multitasking support macros
+///@{
+#if DO_MULTITASK
+#if (ARDUINO || ESP32)
+#define  E4_FREERTOS  1
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+typedef  SemaphoreHandle_t          R_MUTEX;
+
+#else // !(ARDUINO || ESP32): x86, ARM Linux, macOS...
+#define  E4_FREERTOS  0
+#include <mutex>
+#include <condition_variable>
+typedef  std::recursive_timed_mutex R_MUTEX;
+typedef  std::mutex                 MUTEX;
+typedef  std::condition_variable    COND_VAR;
+
+#endif // (ARDUINO || ESP32)
+#endif // DO_MULTITASK
+///@}
 ///@name VM class
 ///@{
 typedef enum { STOP=0, HOLD, QUERY, NEST, RUN } vm_state;
@@ -105,7 +104,7 @@ struct ALIGNAS VM {
 };
 #define VM_IDLE(vm) ((vm).state = ((vm).kind == K_TASK) ? STOP : QUERY)  /** end of a run: task frees its slot, shells go idle */
 ///@}
-///@name Multitasking support
+///@name Multitasking functions
 ///@{
 VM&  vm_get(int id=0);                    ///< get a VM with given id
 void uvar_init();                         ///< setup user area
