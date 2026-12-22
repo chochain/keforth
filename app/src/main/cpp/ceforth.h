@@ -2,7 +2,7 @@
 #define __EFORTH_SRC_CEFORTH_H
 #include <stdio.h>
 #include <cinttypes>    // PRIX64
-#include "vm.h"         // virtual machine
+#include "vm.h"         // virtual machine and multitasking
 #include "code.h"       // class to hold dictionary entry
 
 using namespace std;
