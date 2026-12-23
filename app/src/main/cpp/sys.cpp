@@ -423,18 +423,19 @@ void ss_dump(VM &vm) {
     }
     fout_flush();
 }
+
 void mem_dump(U32 p0, IU sz, int base) {
     auto spc = [](int j) { return j % 4 == 3 ? " " : ""; };
     for (IU i=p0 & ~15; i<=(p0+sz); i+=16) {
-        fout("%08zx %04x: ", (UFP)&pmem[i], i);
+        fout("%07zx: ", Code::Token(&pmem[i]));
         for (int j=0; j<16; j++) {
             U8 c = pmem[i+j];
             fout("%02x%s", (int)c, spc(j));
         }
-        fout(" ");
+        fout("\n%7x: ", i);
         for (int j=0; j<16; j++) {
             U8 c = pmem[i+j] & 0x7f;
-            fout("%c", ((c==0x7f||c<0x20) ? '.' : c));
+            fout(" %c%s", ((c==0x7f||c<0x20) ? '.' : c), spc(j));
         }
         fout_flush('\n');
         yield();
@@ -443,12 +444,12 @@ void mem_dump(U32 p0, IU sz, int base) {
 
 void dict_dump() {
     auto blip = [](int i, const Code &c) {
-        fout("%03d> xt=%p, attr=%x, xtoff=%08zx %s\n",
-             i, c.xt, (c.attr & 0x3), (UFP)c.xt & 0xFFFFFFFF, c.name);
+        fout("%03d> A=%x, xt=%08zx %s\n",
+             i, (c.attr & 0x3), (UFP)c.xt & 0xFFFFFFFF, c.name);
         fout_flush();
     };
     fout("XT0=%zx\n", Code::XT0);
-    for (int i=0; i < g_romsz; i++)  blip(i, g_rom[i]);
+//    for (int i=0; i < g_romsz; i++)  blip(i, g_rom[i]);
     for (int i=0; i < dict.idx; i++) blip(i, *dict[i]);
 }
 
