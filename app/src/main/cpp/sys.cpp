@@ -414,6 +414,29 @@ void load(VM &vm, const char* fn) {
     --load_dp;                           /// * decrement depth counter
 }
 
+void forth_include(const char *fn) {
+    // needs MANAGE_EXTERNAL_STORAGE permission, which Google does not like
+    // See Esystem.java for access via Android file system
+    FILE *fp = fopen(fn, "r");
+    if (!fp) {
+        pstr(fn); pstr(" open failed\n", CR);
+        return;
+    }
+    char line[E4_IBUF_SZ];
+    char idiom[E4_IBUF_SZ];
+    VM &vm = vm_get(0);
+
+    while (fgets(line, sizeof(line), fp)) {
+        fin_setup(line);
+        while (fetch(idiom, E4_IBUF_SZ)) {
+            forth_core(vm, idiom);
+            if (vm.state == STOP) break;
+        }
+        if (vm.state == STOP) break;
+    }
+    fclose(fp);
+}
+
 void ss_dump(VM &vm) {
     if (load_dp) return;                 /// * skip when including file
     
