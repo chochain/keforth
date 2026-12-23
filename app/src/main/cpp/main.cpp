@@ -12,7 +12,7 @@
 using namespace std;
 
 extern void forth_init();
-extern int  forth_vm(const char *cmd, void(*)(int, const char*)=NULL);
+extern int  forth_vm(const char *cmd, void(*hook)(int, const char*)=nullptr);
 extern void forth_teardown();
 
 extern void sensor_engine_start(struct android_app *app);
@@ -25,9 +25,6 @@ extern void sensor_read(int *data, int len);
 typedef uint64_t U64;
 
 void mem_stat() {
-    // to JNI
-}
-void forth_include(const char *fn) {
     // to JNI
 }
 
