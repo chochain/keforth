@@ -92,7 +92,7 @@ public class Esystem {
     }
 
     private void runLoader(Uri uri) {
-        out.debug("uri=" + uri + "\n");
+        out.debug("load " + uri + "\n");
         pb.setVisibility(View.VISIBLE);
         new FileLoader(main.getApplication(),
             new FileLoader.AsyncResponse() {
@@ -124,7 +124,8 @@ public class Esystem {
     public void loadLocalFile(String filename) {
         File f = resolveFile(filename);
         if (!f.exists()) {
-            out.debug("File not found: " + f.getAbsolutePath() + "\n");
+            out.debug(f.getAbsolutePath()+"\n");
+            out.debug("File not found, start File Manager\n");
             findFile(filename);
             return;
         }
