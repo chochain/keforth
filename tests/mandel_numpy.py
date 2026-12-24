@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 
 WIDTH  = 800
 HEIGHT = 600
-ITER   = 150
+ITER   = 200
 
 def compute_mandelbrot(xmin, xmax, ymin, ymax, width=WIDTH, height=HEIGHT, max_iter=ITER):
     x = np.linspace(xmin, xmax, width, dtype=np.float64)
