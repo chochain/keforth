@@ -141,8 +141,8 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
             catch (NumberFormatException e) { sz = 12; }    /// default 12sp
             con.setTextSize(TypedValue.COMPLEX_UNIT_SP, sz);
             break;
-        case "load":
-            if (n > 1) sys.findFile(ops[1]);
+        case "load":                                        /// use s" load '/sdcard/Downloads/logo_tiny.fs'" java
+            if (n > 1) sys.loadLocalFile(ops[1]);
             break;
         default:
             out.debug("unsupported op="+ops[0]+"\n");
