@@ -6,7 +6,13 @@ package com.gnii.keforth;
 
 import static android.content.Context.*;
 
-/// file loader
+/// file loader & IO
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
 import android.view.View;
 import android.annotation.SuppressLint;
 import android.content.Intent;
@@ -42,6 +48,17 @@ public class Esystem {
         this.out  = out;
     }
 
+    public String getDefaultDir() {
+        File dir = main.getExternalFilesDir(null);
+        return (dir != null) ? dir.getAbsolutePath() : main.getFilesDir().getAbsolutePath();
+    }
+
+    private File resolveFile(String filename) {
+        return filename.startsWith("/")
+            ? new File(filename)
+            : new File(getDefaultDir(), filename);
+    }
+
     public String sensorList() {
         StringBuilder sb = new StringBuilder();
         for (Sensor s : smgr.getSensorList(Sensor.TYPE_ALL)) {
@@ -74,19 +91,8 @@ public class Esystem {
         main.startActivityForResult(Intent.createChooser(nt, "Choose file"), OP_DIR_ACCESS);
     }
 
-    public void loadFile(int rst, Intent data) {
-        /// The document URI selected returned as intent
-        if (rst != AppCompatActivity.RESULT_OK) {
-            out.debug("findFile cancelled\n");
-            return;
-        }
-        if (data == null || data.getData() == null) {
-            out.debug("Uri not found\n");
-            return;
-        }
-        Uri uri = data.getData();
-        out.debug("uri="+uri+"\n");
-
+    private void runLoader(Uri uri) {
+        out.debug("uri=" + uri + "\n");
         pb.setVisibility(View.VISIBLE);
         new FileLoader(main.getApplication(),
             new FileLoader.AsyncResponse() {
@@ -100,5 +106,65 @@ public class Esystem {
                     pb.setVisibility(View.GONE);
                 }
             }).execute(uri);
+    }
+
+    public void loadFile(int rst, Intent data) {
+        /// The document URI selected returned as intent
+        if (rst != AppCompatActivity.RESULT_OK) {
+            out.debug("findFile cancelled\n");
+            return;
+        }
+        if (data == null || data.getData() == null) {
+            out.debug("Uri not found\n");
+            return;
+        }
+        runLoader(data.getData());
+    }
+
+    public void loadLocalFile(String filename) {
+        File f = resolveFile(filename);
+        if (!f.exists()) {
+            out.debug("File not found: " + f.getAbsolutePath() + "\n");
+            findFile(filename);
+            return;
+        }
+        runLoader(Uri.fromFile(f));
+    }
+
+    public void downloadFile(String urlStr, String filename, boolean autoLoad) {
+        new Thread(() -> {
+            try {
+                URL url = new URL(urlStr);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(10000);
+                conn.connect();
+
+                if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    int code = conn.getResponseCode();
+                    main.runOnUiThread(() -> out.debug("HTTP error: " + code + "\n"));
+                    return;
+                }
+
+                File outFile = resolveFile(filename);
+                try (InputStream is = conn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                    }
+                }
+
+                main.runOnUiThread(() -> {
+                    out.debug("Saved: " + outFile.getAbsolutePath() + "\n");
+                    if (autoLoad) {
+                        runLoader(Uri.fromFile(outFile));
+                    }
+                });
+            } catch (Exception e) {
+                main.runOnUiThread(() -> out.debug("Download failed: " + e.getMessage() + "\n"));
+            }
+        }).start();
     }
 }
