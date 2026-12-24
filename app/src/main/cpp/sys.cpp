@@ -2,7 +2,7 @@
 /// @file
 /// @brief eForth - System dependent functions (C-Style Optimization)
 ///
-#include <cstdio>                             /// snprintf, sprintf, printf
+#include <cstdio>                             /// snprintf, sprintf, printf, fopen, fgets
 #include <cstring>                            /// strlen, strcmp, strchr
 #include <cstdarg>                            /// va_list, va_start, va_end
 #include "ceforth.h"
@@ -63,6 +63,7 @@ int  io_tx_free()   { return 1 << 20; }       /// * stdout never blocks us
 static const char *tib = nullptr;             ///< Replaces istringstream (Tracks remaining input)
 static char *tob = nullptr;                   ///< Cursor for continuous appending
 static char obuf[E4_OBUF_SZ];                 ///< Replaces ostringstream (Scratch formatting buffer)
+static char base_dir[256] = { 0 };            ///< Default directory prefix for relative includes
 
 void (*fout_cb)(int, const char*) = nullptr;  ///< forth output callback function
 
@@ -118,8 +119,8 @@ static const char* _format(DU v, int b, char* buf, int max, int w, char fill=' '
     return &buf[i];
 }
 /// =============================================================
-#define SSV       (vm.ss)                  /**< parameter stack (per task)              */
-#define RSV       (vm.rs)                  /**< return stack (per task)                 */
+#define SSV        (vm.ss)                 /**< parameter stack (per task)              */
+#define RSV        (vm.rs)                 /**< return stack (per task)                 */
 #define MEM(a)    (MEM0 + (IU)UINT(a))     /**< pointer to address fetched from pmem    */
 #define TONAME(w) (dict[w]->pfa - STRLEN(dict[w]->name))
 
@@ -304,6 +305,7 @@ static const struct { const char *name; see_op op; } SEE_OP[] = {
     { "_;",    EXIT  },                     ///< end of word
     { "_lit",  LIT   },                     ///< [_lit][value]
     { "_var",  VAR   },                     ///< [_var][data...]
+    { "_val",  VAR   },                     ///< [_val][value]
     { "_vbran",VBRAN },                     ///< [vbran][does> token][data...]
     { "_str",  STR   },                     ///< [_str][len16, chars, 0, pad]
     { "_dotq", DOTQ  },                     ///< [_dotq][len16, chars, 0, pad]
@@ -402,6 +404,42 @@ void words() {
     fout_flush('\n');
 }
 
+void forth_base_dir(const char *dir) {
+    if (dir) {
+        snprintf(base_dir, sizeof(base_dir), "%s", dir);
+    }
+}
+
+void forth_include(const char *fn) {
+    char path[384];
+    if (fn[0] == '/' || !base_dir[0]) {
+        snprintf(path, sizeof(path), "%s", fn);
+    }
+    else {
+        snprintf(path, sizeof(path), "%s/%s", base_dir, fn);
+    }
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        pstr(path); pstr(" open failed", CR);
+        return;
+    }
+    const char *prev_tib = tib;          /// * preserve outer input cursor for nested includes
+    char line[E4_IBUF_SZ * 2];
+    char idiom[E4_IBUF_SZ];
+    VM &vm = vm_get(0);
+
+    while (fgets(line, sizeof(line), fp)) {
+        tib = line;
+        while (fetch(idiom, E4_IBUF_SZ)) {
+            forth_core(vm, idiom);
+            if (vm.state == STOP) break;
+        }
+        if (vm.state == STOP) break;
+    }
+    fclose(fp);
+    tib = prev_tib;                      /// * restore outer input cursor
+}
+
 static int load_dp = 0;
 void load(VM &vm, const char* fn) {
     load_dp++;                           /// * increment depth counter
@@ -414,39 +452,15 @@ void load(VM &vm, const char* fn) {
     --load_dp;                           /// * decrement depth counter
 }
 
-void forth_include(const char *fn) {
-    // needs MANAGE_EXTERNAL_STORAGE permission, which Google does not like
-    // See Esystem.java for access via Android file system
-    FILE *fp = fopen(fn, "r");
-    if (!fp) {
-        pstr(fn); pstr(" open failed\n", CR);
-        return;
-    }
-    char line[E4_IBUF_SZ];
-    char idiom[E4_IBUF_SZ];
-    VM &vm = vm_get(0);
-
-    while (fgets(line, sizeof(line), fp)) {
-        fin_setup(line);
-        while (fetch(idiom, E4_IBUF_SZ)) {
-            forth_core(vm, idiom);
-            if (vm.state == STOP) break;
-        }
-        if (vm.state == STOP) break;
-    }
-    fclose(fp);
-}
-
 void ss_dump(VM &vm) {
     if (load_dp) return;                 /// * skip when including file
     
     for (int i=0; i<SSV.idx; i++) {
         char tmp[66];
-        fout("%s ", _format(SSV[i], *MEM(vm.base), tmp, sizeof(tmp), 0));
+        fout("%s ", _format(SS[i], *MEM(vm.base), tmp, sizeof(tmp), 0));
     }
     fout_flush();
 }
-
 void mem_dump(U32 p0, IU sz, int base) {
     auto spc = [](int j) { return j % 4 == 3 ? " " : ""; };
     for (IU i=p0 & ~15; i<=(p0+sz); i+=16) {
@@ -491,18 +505,18 @@ void isr_dump() {
 ///
 ///> Native Messaging/LVGL/Javascript API
 ///
-void native_api(VM &vm, const char *fmt, void(*callback)(void *msg)) { ///> ( p1 p2 .. pn -- )
+void native_api(VM &vm, const char *fmt, void(*callback)(void *msg)) { ///> ( p1 p2...pn addr u -- )
     // 1. Scan format string to count specifiers and pop arguments in LIFO order
-    DU args[16];                                // Enough for any Logo/Java API call
+    DU args[16];                                ///< for any Logo/Java API call
     int argc = 0;
     for (const char *p = fmt; *p; p++) {
         if (*p == '%' && p[1]) {
             if (p[1] != '%' && argc < 16) argc++;
-            p++;                                // Skip specifier char
+            p++;                                /// * skip specifier char
         }
     }
     for (int k = argc - 1; k >= 0; k--) {
-        args[k] = SSV.pop();                    // Top of stack -> last argument
+        args[k] = SSV.pop();                    /// * top of stack -> last argument
     }
 
     // 2. Single forward pass to format into pad cleanly
@@ -512,24 +526,24 @@ void native_api(VM &vm, const char *fmt, void(*callback)(void *msg)) { ///> ( p1
     int idx = 0;
 
     for (const char *p = fmt; *p && out < end; p++) {
-        if (*p != '%' || !p[1]) {               // skip %%
+        if (*p != '%' || !p[1]) {               /// skip %%
             *out++ = *p;
             continue;
         }
-        p++;                                    // Advance to format character
+        p++;                                    /// Advance to format character
         int n = 0;
         switch (*p) {
         case '%': *out++ = '%';                                                          break;
         case 'd': n = snprintf(out, end - out, "%d", (int)UINT(args[idx++]));            break;
         case 'f': n = snprintf(out, end - out, "%g", (double)args[idx++]);               break;
         case 'x': n = snprintf(out, end - out, "0x%x", (unsigned int)UINT(args[idx++])); break;
-        case 's': {                             // Forth string on stack: ( addr len )
-            U32 addr = (U32)UINT(args[idx++]);  // Pushed first -> args[idx]
-            idx++;                              // Skip len (pushed second -> args[idx+1])
+        case 's': {                             /// Forth string on stack: ( addr len )
+            U32 addr = (U32)UINT(args[idx++]);  /// Pushed first -> args[idx]
+            idx++;                              /// Skip len (pushed second -> args[idx+1])
             n = snprintf(out, end - out, "%s", (const char *)MEM(addr));
             break;
         }
-        case 'p': {                             // Forth buffer/array: ( addr len )
+        case 'p': {                             /// Forth buffer/array: ( addr len )
             U32 addr = (U32)UINT(args[idx++]);
             U32 len  = (U32)UINT(args[idx++]);
             n = snprintf(out, end - out, "p %u %u", addr, len);
@@ -545,4 +559,3 @@ void native_api(VM &vm, const char *fmt, void(*callback)(void *msg)) { ///> ( p1
     
     callback(buf);
 }
-
