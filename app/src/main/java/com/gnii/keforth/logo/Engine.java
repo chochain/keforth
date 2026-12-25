@@ -209,14 +209,8 @@ public class Engine {
             break;
         ///< absolute position
         case "xy":                                       /// set position
-            int x = (n & 0xffff);
-            int y = (n >> 16) & 0xffff;
-                
-            if ((x & 0x8000) != 0) x |= 0xffff0000;      /// negative number
-            if ((y & 0x8000) != 0) y |= 0xffff0000;
-                
-            st.x = x;
-            st.y = y;
+            st.x = n;
+            st.y = Integer.parseInt(v2);
             add(new OpMove(st.x, st.y, st.pen == 1));
             break;
         default: return false;
