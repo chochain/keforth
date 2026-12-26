@@ -28,6 +28,7 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
         System.loadLibrary("ceforth");
     }
     private native void jniMainInit();
+    private native void jniSetBaseDir(String dir);
 
     private TextView             con;
     private EditText             ed;             ///< Forth input
@@ -51,6 +52,7 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
         setupEventListeners();
 
         jniMainInit();
+        jniSetBaseDir(sys.getDefaultDir());
         forth.start();                           /// * in a separate thread
     }
 
@@ -121,15 +123,10 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
         int      n   = ops.length;
 
         if (n < 1) return;                                   ///< skip blank lines
-        
-//        out.debug(msg+"\n");
+
         switch (ops[0]) {                                    ///< Java command dispatcher
         case "logo":
-// ++Let Elogo.process(ops) handle "logo init <w> <h>"
-
-//            out.debug(logo.status()+"\n");
-            logo.process(ops);
-//            out.debug(logo.status()+"\n");
+            runOnUiThread(() -> logo.process(ops));
             break;
         case "sensors":
             out.debug("Device Sensor List\n");
@@ -139,10 +136,11 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
             int sz;
             try { sz = Integer.parseInt(ops[1]); }
             catch (NumberFormatException e) { sz = 12; }    /// default 12sp
-            con.setTextSize(TypedValue.COMPLEX_UNIT_SP, sz);
+            final int fontSize = sz;
+            runOnUiThread(() -> con.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize));
             break;
         case "load":                                        /// use s" load '/sdcard/Downloads/logo_tiny.fs'" java
-            if (n > 1) sys.loadLocalFile(ops[1]);
+            if (n > 1) sys.loadLocalFile(ops[1].replaceAll("^'|'$", ""));
             break;
         default:
             out.debug("unsupported op="+ops[0]+"\n");
