@@ -2,9 +2,6 @@
 /// @file
 /// @brief eForth main program for testing on Desktop PC (Linux and Cygwin)
 ///
-#include <cstdio>
-#include <cstring>
-#include <string>
 #include <map>           // std::map
 #include <iostream>      // cin, cout
 #include <fstream>       // ifstream
@@ -21,8 +18,6 @@ extern void forth_teardown();
 extern void sensor_engine_start(struct android_app *app);
 extern void sensor_add(int type_id, int peroid);
 extern void sensor_read(int *data, int len);
-
-static std::string g_base_dir;
 ///====================================================================
 ///
 ///> Memory statistics - for heap, stack, external memory debugging
@@ -96,7 +91,7 @@ extern "C"
     }
     
     JNIEXPORT void JNICALL
-    Java_com_gnii_keforth_Eforth_jniInit(JNIEnv *env, jobject thiz) {
+    Java_com_gnii_keforth_Eforth_jniInit(JNIEnv *env, jobject thiz, jstring jdir) {
         if (gForthObj != nullptr) env->DeleteGlobalRef(gForthObj);
 
         gForthObj = env->NewGlobalRef(thiz);
@@ -106,7 +101,9 @@ extern "C"
         gJavaBlitID  = env->GetMethodID(cb, "onNativeBlit", "(I[I)V");
         env->DeleteLocalRef(cb);
 
-        forth_init();
+        const char *cdir = jdir ? env->GetStringUTFChars(jdir, nullptr) : nullptr;
+        forth_init(cdir);
+        if (cdir) env->ReleaseStringUTFChars(jdir, cdir);
     }
 
     JNIEXPORT void JNICALL
@@ -139,7 +136,7 @@ extern "C"
         if (!jdir) return;
         const char *cdir = env->GetStringUTFChars(jdir, nullptr);
         if (cdir) {
-            g_base_dir = cdir;
+            forth_base_dir(cdir);
             env->ReleaseStringUTFChars(jdir, cdir);
         }
     }
