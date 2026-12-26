@@ -137,8 +137,8 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
             final int fontSize = sz;
             runOnUiThread(() -> con.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize));
             break;
-        case "load":                                        /// use s" load '/sdcard/Downloads/logo_tiny.fs'" java
-            if (n > 1) sys.loadLocalFile(ops[1].replaceAll("^'|'$", ""));
+        case "load":
+            sys.findFile(n > 1 ? ops[1].replaceAll("^'|'$", "") : null);
             break;
         default:
             out.debug("unsupported op="+ops[0]+"\n");
