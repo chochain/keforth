@@ -1,6 +1,6 @@
 ///
 /// @file
-/// @brief eForth main program for testing on Desktop PC (Linux and Cygwin)
+/// @brief eForth JNI bridge for Android
 ///
 #include <map>           // std::map
 #include <iostream>      // cin, cout
@@ -34,9 +34,9 @@ jmethodID gTimerTickID = nullptr;            ///< onNativeTick()
 jobject   gForthObj    = nullptr;            ///< Eforth Activity object
 jmethodID gForthPostID = nullptr;            ///< onNativeForth(rst)
 jmethodID gJavaCmdID   = nullptr;            ///< handleJavaAPI(cmd)
-jmethodID gJavaBlitID = nullptr;
-jintArray gBlitRow    = nullptr;
-int       gBlitCap    = 0;
+jmethodID gJavaBlitID  = nullptr;
+jintArray gBlitRow     = nullptr;
+int       gBlitCap     = 0;
 
 void android_main(struct android_app *app) {
     sensor_engine_start(app);
@@ -50,10 +50,14 @@ void android_tick() {                        ///< timer callback (called by cefo
 }
 
 extern "C" void js_call(void *cmd) {   ///< Java "scripting" API
-    JNIEnv *env;
-    gJVM->GetEnv((void**)&env, JNI_VERSION_1_6);
-    env->CallVoidMethod(
-        gForthObj, gJavaCmdID, env->NewStringUTF((const char*)cmd));
+    JNIEnv *env = nullptr;
+    if (!gJVM || gJVM->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
+
+    jstring jcmd = env->NewStringUTF((const char*)cmd);
+    if (jcmd) {
+        env->CallVoidMethod(gForthObj, gJavaCmdID, jcmd);
+        env->DeleteLocalRef(jcmd);
+    }
 }
 
 // Binary row blit callable from Forth:
@@ -118,14 +122,17 @@ extern "C"
         const char *cmd = env->GetStringUTFChars(js, nullptr);
 
         // Check for null if the string conversion fails (e.g., out of memory)
-        if (env==nullptr || cmd==nullptr) return;
+        if (env == nullptr || cmd == nullptr) return;
 
         gEnv = env;                            /// * capture JNI Environment
         ///> forth_vm(nullptr) process timer interrupt
         forth_vm(cmd, [](int, const char *rst){
             /// send Forth response to Eforth.onNativeForthFeedback
-            gEnv->CallVoidMethod(
-                gForthObj, gForthPostID, gEnv->NewStringUTF(rst));
+            jstring jrst = gEnv->NewStringUTF(rst);
+            if (jrst) {
+                gEnv->CallVoidMethod(gForthObj, gForthPostID, jrst);
+                gEnv->DeleteLocalRef(jrst);
+            }
         });
         
         env->ReleaseStringUTFChars(js, cmd);   /// release js, cmd
