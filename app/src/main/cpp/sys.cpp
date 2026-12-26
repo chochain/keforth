@@ -411,12 +411,17 @@ void forth_base_dir(const char *dir) {
 }
 
 void forth_include(const char *fn) {
-    char path[384];
-    if (fn[0] == '/' || !base_dir[0]) {
-        snprintf(path, sizeof(path), "%s", fn);
+    std::string path = fn;
+
+    // Strip optional surrounding single quotes if passed
+    if (path.size() >= 2 && path.front() == '\'' && path.back() == '\'') {
+        path = path.substr(1, path.size() - 2);
     }
-    else {
-        snprintf(path, sizeof(path), "%s/%s", base_dir, fn);
+
+    // Prepend app-private default directory if path is relative
+    if (!path.empty() && path[0] != '/' &&
+        path.rfind("content://", 0) != 0 && !g_base_dir.empty()) {
+        path = g_base_dir + "/" + path;
     }
     FILE *fp = fopen(path, "r");
     if (!fp) {
