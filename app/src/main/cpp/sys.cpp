@@ -410,35 +410,44 @@ void forth_base_dir(const char *dir) {
     }
 }
 
-void forth_include(const char *fn) {
-    if (!fn || !*fn) return;
+void forth_include(const char *fn_orig) {
+    if (!fn_orig || !*fn_orig) return;
 
-    // Strip optional surrounding single quotes
-    char clean[256];
-    size_t len = strlen(fn);
-    if (len >= 2 && fn[0] == '\'' && fn[len - 1] == '\'') {
+    // 1. Strip optional surrounding single quotes
+    char   fn[256];
+    size_t len = strlen(fn_orig);
+    if (len >= 2 && fn_orig[0] == '\'' && fn_orig[len - 1] == '\'') {
         len -= 2;
-        if (len >= sizeof(clean)) len = sizeof(clean) - 1;
-        memcpy(clean, fn + 1, len);
-        clean[len] = '\0';
+        if (len >= sizeof(fn)) len = sizeof(fn) - 1;
+        memcpy(fn, fn_orig + 1, len);
+        fn[len] = '\0';
     } else {
-        snprintf(clean, sizeof(clean), "%s", fn);
+        snprintf(fn, sizeof(fn), "%s", fn_orig);
     }
 
-    // Prepend base_dir if path is relative
+    // 2. Build primary path (prepend base_dir if relative)
     char path[512];
-    if (clean[0] != '/' && strncmp(clean, "content://", 10) != 0 && base_dir[0] != '\0') {
-        snprintf(path, sizeof(path), "%s/%s", base_dir, clean);
+    if (fn[0] != '/' && base_dir[0] != '\0') {
+        snprintf(path, sizeof(path), "%s/%s", base_dir, fn);
     } else {
-        snprintf(path, sizeof(path), "%s", clean);
+        snprintf(path, sizeof(path), "%s", fn);
     }
 
     FILE *fp = fopen(path, "r");
+    // 3. Fallback: if full path (e.g. /sdcard/Download/logo.fs) failed, try base_dir/<basename>
+    if (!fp && fn[0] == '/' && base_dir[0] != '\0') {
+        const char *slash = strrchr(fn, '/');
+        if (slash && slash[1] != '\0') {
+            snprintf(path, sizeof(path), "%s/%s", base_dir, slash + 1);
+            fp = fopen(path, "r");
+        }
+    }
     if (!fp) {
         pstr(path); pstr(" open failed", CR);
         return;
     }
-    const char *prev_tib = tib;          /// * preserve outer input cursor for nested includes
+
+    const char *prev_tib = tib;
     char line[E4_IBUF_SZ * 2];
     char idiom[E4_IBUF_SZ];
     VM &vm = vm_get(0);
@@ -452,7 +461,7 @@ void forth_include(const char *fn) {
         if (vm.state == STOP) break;
     }
     fclose(fp);
-    tib = prev_tib;                      /// * restore outer input cursor
+    tib = prev_tib;
 }
 
 static int load_dp = 0;
