@@ -1,5 +1,5 @@
 \ keForth New Year's Eve Fireworks (using FOR...NEXT)
-: xmas s" logo tt 'Merry Christmas!'" java ;
+: greet s" logo tt 'Happy New Year!'" java ;
 
 \ Draw a single segmented firework ray ( color len -- )
 : ray ( c len -- )
@@ -41,7 +41,7 @@
   260  200  launch 24 150 20 burst
   0    160  launch 36 200 5  burst
   pu 0 -360 xy
-  96 ts 10 pc xmas ;
+  96 ts 10 pc greet ;
 
 words
 nye
