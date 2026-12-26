@@ -874,7 +874,9 @@ void forth_core(VM& vm, const char *idiom) {     ///> aka QUERY
 ///
 /// Forth VM external command processor
 ///
-void forth_init() {
+void forth_init(const char *dir) {
+    if (dir) forth_base_dir(dir);        /// * set Android default dir
+    
     static bool init    = false;
     if (init) return;                    ///> check dictionary initilized
 
