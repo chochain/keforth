@@ -7,9 +7,7 @@ package com.gnii.keforth;
 import static android.content.Context.*;
 
 /// file loader & IO
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -59,11 +57,31 @@ public class Esystem {
         return (dir != null) ? dir.getAbsolutePath() : main.getFilesDir().getAbsolutePath();
     }
 
-    private File resolveFile(String filename) {
-        String clean = filename.trim().replaceAll("^'|'$", "");
-        return clean.startsWith("/")
-            ? new File(clean)
-            : new File(getDefaultDir(), clean);
+    public void initAssets() {
+        File outDir = new File(getDefaultDir());
+        if (!outDir.exists()) outDir.mkdirs();
+
+        try {
+            String[] files = main.getAssets().list("forth");
+            if (files == null) return;
+
+            for (String name : files) {
+                File outFile = new File(outDir, name);
+                if (outFile.exists()) continue;
+
+                try (InputStream is = main.getAssets().open("forth/" + name);
+                     FileOutputStream fos = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                    }
+                    Log.d(TAG, "Unpacked asset: " + outFile.getAbsolutePath());
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "initAssets failed", e);
+        }
     }
 
     public String sensorList() {
@@ -118,7 +136,6 @@ public class Esystem {
     }
 
     public void loadFile(int rst, Intent data) {
-        /// The document URI selected returned as intent
         if (rst != AppCompatActivity.RESULT_OK) {
             out.debug("findFile cancelled\n");
             return;
@@ -127,47 +144,7 @@ public class Esystem {
             out.debug("Uri not found\n");
             return;
         }
-        Uri uri = data.getData();
-        try {
-            main.getContentResolver().takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (SecurityException ignored) {
-            // Provider may not support persistable permissions; safe to ignore
-        }
-        runLoader(uri);
-    }
-
-    public void loadLocalFile(String filename) {
-        File f = resolveFile(filename);
-        if (!f.exists()) {
-            Log.d(TAG, "File not found: " + f.getAbsolutePath());
-            out.debug(f.getAbsolutePath() + "\n");
-            out.debug("File not found, start File Manager\n");
-            findFile(null);
-            return;
-        }
-        runLoader(Uri.fromFile(f));
-    }
-
-    public byte[] readFileBytes(String pathOrUri) {
-        String clean = pathOrUri.trim().replaceAll("^'|'$", "");
-        try (InputStream is = clean.startsWith("content://")
-                ? main.getContentResolver().openInputStream(Uri.parse(clean))
-                : new FileInputStream(resolveFile(clean));
-             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-
-            if (is == null) return null;
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = is.read(buf)) != -1) {
-                bos.write(buf, 0, n);
-            }
-            return bos.toByteArray();
-        } catch (Exception e) {
-            Log.e(TAG, "readFileBytes failed: " + clean, e);
-            main.runOnUiThread(() -> out.debug("JNI read failed: " + e.getMessage() + "\n"));
-            return null;
-        }
+        runLoader(data.getData());
     }
 
     public void downloadFile(String urlStr, String filename, boolean autoLoad) {
@@ -185,7 +162,11 @@ public class Esystem {
                     return;
                 }
 
-                File outFile = resolveFile(filename);
+                String clean = filename.trim().replaceAll("^'|'$", "");
+                File outFile = clean.startsWith("/")
+                    ? new File(clean)
+                    : new File(getDefaultDir(), clean);
+
                 try (InputStream is = conn.getInputStream();
                      FileOutputStream fos = new FileOutputStream(outFile)) {
                     byte[] buf = new byte[4096];
