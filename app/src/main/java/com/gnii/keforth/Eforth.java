@@ -20,7 +20,7 @@ public class Eforth extends Thread {
     public static final int USE_JNI_FORTH = 1;
     public static final int MSG_TYPE_STR  = 1;
     
-    private native void jniInit();
+    private native void jniInit(String baseDir);
     private native void jniOuter(String cmd);
     private native void jniTeardown();
 
@@ -38,7 +38,7 @@ public class Eforth extends Thread {
         this.sys  = sys;
         this.name = app_name;
 
-        if (USE_JNI_FORTH != 0) jniInit();       /// * call JNI eForth constructor
+        if (USE_JNI_FORTH != 0) jniInit(sys.getDefaultDir());       /// * call JNI eForth constructor
     }
 
     @Override
