@@ -11,7 +11,7 @@
 
 using namespace std;
 
-extern void forth_init();
+extern void forth_init(const char *dir=nullptr);
 extern int  forth_vm(const char *cmd, void(*hook)(int, const char*)=nullptr);
 extern void forth_teardown();
 
@@ -129,15 +129,5 @@ extern "C"
         });
         
         env->ReleaseStringUTFChars(js, cmd);   /// release js, cmd
-    }
-
-    JNIEXPORT void JNICALL
-    Java_com_gnii_keforth_MainActivity_jniSetBaseDir(JNIEnv *env, jobject /* thiz */, jstring jdir) {
-        if (!jdir) return;
-        const char *cdir = env->GetStringUTFChars(jdir, nullptr);
-        if (cdir) {
-            forth_base_dir(cdir);
-            env->ReleaseStringUTFChars(jdir, cdir);
-        }
     }
 }
