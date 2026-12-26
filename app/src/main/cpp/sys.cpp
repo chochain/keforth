@@ -5,6 +5,8 @@
 #include <cstdio>                             /// snprintf, sprintf, printf, fopen, fgets
 #include <cstring>                            /// strlen, strcmp, strchr
 #include <cstdarg>                            /// va_list, va_start, va_end
+#include <dirent.h>                           /// opendir, readdir, closedir
+#include <sys/stat.h>                         /// stat
 #include "ceforth.h"
 
 #if !(ARDUINO || ESP32) && !defined(_WIN32) && !defined(_WIN64)
@@ -462,6 +464,38 @@ void forth_include(const char *fn_orig) {
     }
     fclose(fp);
     tib = prev_tib;
+}
+
+void forth_dir() {
+    const char *dir_path = (base_dir[0] != '\0') ? base_dir : ".";
+    DIR *d = opendir(dir_path);
+    if (!d) {
+        pstr(dir_path); pstr(" open failed", CR);
+        return;
+    }
+
+    fout("%s\n", dir_path);
+    struct dirent *ent;
+    char full[512];
+    struct stat st;
+
+    while ((ent = readdir(d)) != nullptr) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        if (stat(full, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                fout("[DIR]  %s/\n", ent->d_name);
+            } else {
+                fout("%6ld %s\n", (long)st.st_size, ent->d_name);
+            }
+        } else {
+            fout("       %s\n", ent->d_name);
+        }
+        fout_flush();
+    }
+    closedir(d);
 }
 
 static int load_dp = 0;
