@@ -2,6 +2,9 @@
 /// @file
 /// @brief eForth main program for testing on Desktop PC (Linux and Cygwin)
 ///
+#include <cstdio>
+#include <cstring>
+#include <string>
 #include <map>           // std::map
 #include <iostream>      // cin, cout
 #include <fstream>       // ifstream
@@ -18,6 +21,8 @@ extern void forth_teardown();
 extern void sensor_engine_start(struct android_app *app);
 extern void sensor_add(int type_id, int peroid);
 extern void sensor_read(int *data, int len);
+
+static std::string g_base_dir;
 ///====================================================================
 ///
 ///> Memory statistics - for heap, stack, external memory debugging
@@ -127,5 +132,15 @@ extern "C"
         });
         
         env->ReleaseStringUTFChars(js, cmd);   /// release js, cmd
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_gnii_keforth_MainActivity_jniSetBaseDir(JNIEnv *env, jobject /* thiz */, jstring jdir) {
+        if (!jdir) return;
+        const char *cdir = env->GetStringUTFChars(jdir, nullptr);
+        if (cdir) {
+            g_base_dir = cdir;
+            env->ReleaseStringUTFChars(jdir, cdir);
+        }
     }
 }
