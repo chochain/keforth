@@ -751,6 +751,7 @@ constexpr Code g_rom[] = {
          POP();                                             /// string length, not used
          const char *f = (const char*)MEM(POP());
          SYNC(load(vm, f))),                                /// include external file
+    CODE(".dir",  forth_dir()),                             /// show files in base directory 
     CODE("ok",    mem_stat()),
     CODE("clock", PUSH(millis())),
     CODE("rnd",   PUSH(RND())),                             /// generate random number
