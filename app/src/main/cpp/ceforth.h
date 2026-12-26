@@ -89,10 +89,11 @@ extern       List<U8,    0>          pmem;
 ///@}
 ///@name System interface
 ///@{
-void forth_init();
+void forth_init(const char *dir=nullptr);
 void forth_teardown();
 void forth_core(VM &vm, const char *idiom);
 int  forth_vm(const char *cmd, void(*hook)(int, const char*)=nullptr);
+void forth_base_dir(const char *dir);     /// set forth base file directory (Android)
 void forth_include(const char *fn);       /// load external Forth script
 void outer(istream &in);                  ///< Forth outer loop
 ///@}
