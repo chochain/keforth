@@ -7,6 +7,7 @@ package com.gnii.keforth.ui;
 import java.lang.ref.WeakReference;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.BufferedReader;
@@ -80,7 +81,8 @@ public class FileLoader extends AsyncTask<Uri, Void, String> {
             if (!dir.exists()) dir.mkdirs();
 
             try (InputStream ins = rsvr.openInputStream(uri);
-                 OutputStream out = new FileOutputStream(new File(dir, fname))) {
+                 OutputStream out = new BufferedOutputStream(
+                     new FileOutputStream(new File(dir, fname)))) {
                 if (ins == null) return null;
                 copyTo(ins, out);
             }
