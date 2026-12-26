@@ -1,6 +1,6 @@
 ///
 /// @file
-/// @brief - load file from content resolver into app cache directory
+/// @brief - load file from content resolver into app default directory (base_dir)
 ///
 package com.gnii.keforth.ui;
 
@@ -76,13 +76,15 @@ public class FileLoader extends AsyncTask<Uri, Void, String> {
             fname = fname.replace("..", "_");
 
             File dir = ctx.getExternalFilesDir(null);
-            if (dir == null) dir = ctx.getCacheDir();
+            if (dir == null) dir = ctx.getFilesDir();
+            if (!dir.exists()) dir.mkdirs();
 
             try (InputStream ins = rsvr.openInputStream(uri);
                  OutputStream out = new FileOutputStream(new File(dir, fname))) {
                 if (ins == null) return null;
                 copyTo(ins, out);
             }
+
             return fname;
         } catch (Exception e) {
             e.printStackTrace();
