@@ -28,7 +28,6 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
         System.loadLibrary("ceforth");
     }
     private native void jniMainInit();
-    private native void jniSetBaseDir(String dir);
 
     private TextView             con;
     private EditText             ed;             ///< Forth input
@@ -52,7 +51,6 @@ public class MainActivity extends AppCompatActivity implements JavaCallback {
         setupEventListeners();
 
         jniMainInit();
-        jniSetBaseDir(sys.getDefaultDir());
         forth.start();                           /// * in a separate thread
     }
 
