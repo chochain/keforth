@@ -7,12 +7,15 @@ package com.gnii.keforth;
 import static android.content.Context.*;
 
 /// file loader & IO
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import android.util.Log;
 import android.view.View;
 import android.annotation.SuppressLint;
 import android.content.Intent;
@@ -30,7 +33,11 @@ import com.gnii.keforth.JavaCallback.PostType;
 import com.gnii.keforth.ui.*;
 
 public class Esystem {
+    private static final String TAG = "Esystem";
     static final int OP_DIR_ACCESS = 11;
+
+    private static final String DEFAULT_PICKER_URI =
+        "content://com.android.externalstorage.documents/document/primary%3ADownload%2F";
 
     private final MainActivity  main;
     private final SensorManager smgr;
@@ -38,7 +45,6 @@ public class Esystem {
 
     public  final InputHandler  in;
     public  final OutputHandler out;
-
 
     public Esystem(MainActivity main, InputHandler in, OutputHandler out, ProgressBar pb) {
         this.main = main;
@@ -54,9 +60,10 @@ public class Esystem {
     }
 
     private File resolveFile(String filename) {
-        return filename.startsWith("/")
-            ? new File(filename)
-            : new File(getDefaultDir(), filename);
+        String clean = filename.trim().replaceAll("^'|'$", "");
+        return clean.startsWith("/")
+            ? new File(clean)
+            : new File(getDefaultDir(), clean);
     }
 
     public String sensorList() {
@@ -71,18 +78,17 @@ public class Esystem {
     }
 
     @SuppressLint("InlinedApi")
-    public void findFile(String uri) {
+    public void findFile(String uriStr) {
         Intent nt = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        
+
         nt.addCategory(Intent.CATEGORY_OPENABLE);
         nt.setType("*/*");
-        
-//        String[] mimeTypes = new String[]{"application/x-binary, application/octet-stream"};
-//        String[] mimeTypes = new String[]{"application/gpx+xml","application/vnd.google-earth.kmz"};
-//        nt.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
-        
-        if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nt.putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Uri initialUri = (uriStr != null && uriStr.startsWith("content://"))
+                ? Uri.parse(uriStr)
+                : Uri.parse(DEFAULT_PICKER_URI);
+            nt.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri);
         }
         if (nt.resolveActivity(main.getPackageManager()) == null) {
             out.debug("resolve ACTION_OPEN_DOCUMENT failed\n");
@@ -92,20 +98,23 @@ public class Esystem {
     }
 
     private void runLoader(Uri uri) {
-        out.debug("load " + uri + "\n");
-        pb.setVisibility(View.VISIBLE);
-        new FileLoader(main.getApplication(),
-            new FileLoader.AsyncResponse() {
-                @Override
-                public void fileLineRead(String cmd) {
-                    main.onPost(PostType.FORTH, cmd);
-                }
+        main.runOnUiThread(() -> {
+            Log.d(TAG, "load: " + uri);
+            out.debug("load " + uri + "\n");
+            pb.setVisibility(View.VISIBLE);
+            new FileLoader(main.getApplication(),
+                new FileLoader.AsyncResponse() {
+                    @Override
+                    public void fileLineRead(String cmd) {
+                        main.onPost(PostType.FORTH, cmd);
+                    }
 
-                @Override
-                public void fileLoadFinish(String fname) {
-                    pb.setVisibility(View.GONE);
-                }
-            }).execute(uri);
+                    @Override
+                    public void fileLoadFinish(String fname) {
+                        pb.setVisibility(View.GONE);
+                    }
+                }).execute(uri);
+        });
     }
 
     public void loadFile(int rst, Intent data) {
@@ -118,18 +127,47 @@ public class Esystem {
             out.debug("Uri not found\n");
             return;
         }
-        runLoader(data.getData());
+        Uri uri = data.getData();
+        try {
+            main.getContentResolver().takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) {
+            // Provider may not support persistable permissions; safe to ignore
+        }
+        runLoader(uri);
     }
 
     public void loadLocalFile(String filename) {
         File f = resolveFile(filename);
         if (!f.exists()) {
-            out.debug(f.getAbsolutePath()+"\n");
+            Log.d(TAG, "File not found: " + f.getAbsolutePath());
+            out.debug(f.getAbsolutePath() + "\n");
             out.debug("File not found, start File Manager\n");
-            findFile(filename);
+            findFile(null);
             return;
         }
         runLoader(Uri.fromFile(f));
+    }
+
+    public byte[] readFileBytes(String pathOrUri) {
+        String clean = pathOrUri.trim().replaceAll("^'|'$", "");
+        try (InputStream is = clean.startsWith("content://")
+                ? main.getContentResolver().openInputStream(Uri.parse(clean))
+                : new FileInputStream(resolveFile(clean));
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+
+            if (is == null) return null;
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        } catch (Exception e) {
+            Log.e(TAG, "readFileBytes failed: " + clean, e);
+            main.runOnUiThread(() -> out.debug("JNI read failed: " + e.getMessage() + "\n"));
+            return null;
+        }
     }
 
     public void downloadFile(String urlStr, String filename, boolean autoLoad) {
@@ -158,12 +196,14 @@ public class Esystem {
                 }
 
                 main.runOnUiThread(() -> {
+                    Log.d(TAG, "Saved: " + outFile.getAbsolutePath());
                     out.debug("Saved: " + outFile.getAbsolutePath() + "\n");
                     if (autoLoad) {
                         runLoader(Uri.fromFile(outFile));
                     }
                 });
             } catch (Exception e) {
+                Log.e(TAG, "Download failed", e);
                 main.runOnUiThread(() -> out.debug("Download failed: " + e.getMessage() + "\n"));
             }
         }).start();
