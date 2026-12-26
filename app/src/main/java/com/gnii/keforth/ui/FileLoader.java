@@ -75,13 +75,14 @@ public class FileLoader extends AsyncTask<Uri, Void, String> {
             }
             fname = fname.replace("..", "_");
 
-            File cache = ctx.getCacheDir();
+            File dir = ctx.getExternalFilesDir(null);
+            if (dir == null) dir = ctx.getCacheDir();
+
             try (InputStream ins = rsvr.openInputStream(uri);
-                 OutputStream out = new FileOutputStream(new File(cache, fname))) {
+                 OutputStream out = new FileOutputStream(new File(dir, fname))) {
                 if (ins == null) return null;
                 copyTo(ins, out);
             }
-
             return fname;
         } catch (Exception e) {
             e.printStackTrace();
