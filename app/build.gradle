@@ -6,7 +6,7 @@ android {
 	namespace 'com.gnii.keforth'
 	compileSdkVersion 36
 	defaultConfig {
-		applicationId 'com.keforth.MainActivity'
+		applicationId 'com.gnii.keforth'
 		minSdk 24
 		targetSdk 36
 		versionCode 1
