@@ -411,18 +411,28 @@ void forth_base_dir(const char *dir) {
 }
 
 void forth_include(const char *fn) {
-    std::string path = fn;
+    if (!fn || !*fn) return;
 
-    // Strip optional surrounding single quotes if passed
-    if (path.size() >= 2 && path.front() == '\'' && path.back() == '\'') {
-        path = path.substr(1, path.size() - 2);
+    // Strip optional surrounding single quotes
+    char clean[256];
+    size_t len = strlen(fn);
+    if (len >= 2 && fn[0] == '\'' && fn[len - 1] == '\'') {
+        len -= 2;
+        if (len >= sizeof(clean)) len = sizeof(clean) - 1;
+        memcpy(clean, fn + 1, len);
+        clean[len] = '\0';
+    } else {
+        snprintf(clean, sizeof(clean), "%s", fn);
     }
 
-    // Prepend app-private default directory if path is relative
-    if (!path.empty() && path[0] != '/' &&
-        path.rfind("content://", 0) != 0 && !g_base_dir.empty()) {
-        path = g_base_dir + "/" + path;
+    // Prepend base_dir if path is relative
+    char path[512];
+    if (clean[0] != '/' && strncmp(clean, "content://", 10) != 0 && base_dir[0] != '\0') {
+        snprintf(path, sizeof(path), "%s/%s", base_dir, clean);
+    } else {
+        snprintf(path, sizeof(path), "%s", clean);
     }
+
     FILE *fp = fopen(path, "r");
     if (!fp) {
         pstr(path); pstr(" open failed", CR);
