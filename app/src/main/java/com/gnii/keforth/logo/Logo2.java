@@ -6,7 +6,7 @@
 /// * Simply executes commands and triggers redraws
 /// * Much easier to understand and maintain
 ///
-/// With the following benifits
+/// With the following benefits
 /// * Testability: can unit test Engine without any Android context
 /// * Performance: Commands can be batched and optimized
 /// * Debugging: can log/inspect the command stream
@@ -18,6 +18,9 @@ package com.gnii.keforth.logo;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.view.View;
 
 import androidx.annotation.NonNull;
@@ -30,9 +33,15 @@ public class Logo2 extends View {
     private Engine        core;                    ///< Logo logic
     private Blip          blip;                    ///< Renderer
 
+    private final Rect    dstRect  = new Rect();   ///< scaled target rect for raw bitmap
+    private final Paint   rawPaint = new Paint();  ///< crisp nearest-neighbor scaling
+
     public int nx = 0;
 
-    public Logo2(Context context) { super(context); }
+    public Logo2(Context context) {
+        super(context);
+        rawPaint.setFilterBitmap(false);           ///< keep sharp pixels when scaling up
+    }
     
     public void reset(int w, int h) {
         if (w <= 0 || h <= 0) return;
@@ -53,21 +62,28 @@ public class Logo2 extends View {
         execute("cs", "0", "0");
     }
 
+    private void updateDstRect() {
+        if (raw == null || getWidth() <= 0 || getHeight() <= 0) return;
+        dstRect.set(0, 0, getWidth(), getHeight());
+    }
+    
     @Override
     protected void onSizeChanged(int w, int h, int w0, int h0) {
         super.onSizeChanged(w, h, w0, h0);
         reset(w, h);
+        updateDstRect();
     }
 
     public void setBitmap(Bitmap bmp) {
         this.raw = bmp;
+        updateDstRect();
         postInvalidate();
     }
 
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
-        if (raw != null) canvas.drawBitmap(raw, 0, 0, null);
+        if (raw != null) canvas.drawBitmap(raw, null, dstRect, rawPaint);
         if (sfc != null) canvas.drawBitmap(sfc, 0, 0, null);
         if (eve != null) canvas.drawBitmap(eve, 0, 0, null);
     }
@@ -93,6 +109,10 @@ public class Logo2 extends View {
     
     public boolean execute(String op, String v1, String v2) {
         if (core == null) return false;
+
+        if ("cs".equals(op) && raw != null) {
+            raw.eraseColor(Color.TRANSPARENT);
+        }
 
         boolean t = core.step(op, v1, v2);
         if (t) doLogo();
