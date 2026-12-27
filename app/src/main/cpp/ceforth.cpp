@@ -703,11 +703,10 @@ constexpr Code g_rom[] = {
     CODE("java", POP();                                      /// ( p1 p2 ... pn addr u -- )
          const char *fmt = (const char*)MEM(POP());
          SYNC(native_api(vm, fmt, js_call))),                /// * android_api (facade to Main)
-    CODE("blit",                                             /// ( addr len y -- )
-         int y   = POPI();
+    CODE("blit",                                             /// ( y addr len -- )
          int len = POPI();
          const int32_t *pix = (const int32_t*)MEM(POPI());
-         js_blit(y, pix, len)),
+         js_blit(POPI(), pix, len)),
     /// @}
 #endif // __ANDROID__
     /// @defgroup Debug ops
