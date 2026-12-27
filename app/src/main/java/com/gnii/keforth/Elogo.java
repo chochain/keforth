@@ -5,6 +5,7 @@
 package com.gnii.keforth;
 
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.view.ViewGroup;
 import android.widget.LinearLayout.LayoutParams;
 
@@ -38,8 +39,13 @@ public class Elogo {
         if ("raw".equals(op) && n >= 4) {
             int w = Integer.parseInt(ops[2]);
             int h = Integer.parseInt(ops[3]);
-            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            logo.setBitmap(bmp);   // In Logo2.onDraw(Canvas c): if (bmp != null) c.drawBitmap(bmp, 0, 0, null);
+            if (bmp == null || bmp.getWidth() != w || bmp.getHeight() != h) {
+                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                logo.setBitmap(bmp);
+            } else {
+                bmp.eraseColor(Color.TRANSPARENT);
+                logo.postInvalidate();
+            }
             return;
         }
         String v1 = n > 2 ? ops[2] : "0";
