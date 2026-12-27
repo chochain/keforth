@@ -35,7 +35,7 @@ public class Elogo {
         if (n < 2) return;
         String op = ops[1];
 
-        if ("init".equals(op) && n >= 4) {
+        if ("raw".equals(op) && n >= 4) {
             int w = Integer.parseInt(ops[2]);
             int h = Integer.parseInt(ops[3]);
             bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
