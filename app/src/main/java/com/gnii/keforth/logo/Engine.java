@@ -132,13 +132,12 @@ public class Engine {
         return v | 0xff000000;
     }
     
-    public static int HSVColor(int h) {
-        int i = (int)Math.floor(h * 0.06);
-        double s = 1.0, v = 1.0;
+    public static int HSVColor(int h, float s, float v) {
+        int i = (int)Math.floor(0.06 * h);
         double f = (double)h * 0.06 - i;
-        double p = v * (1.0 - s);
-        double q = v * (1.0 - f * s);
-        double t = v * (1.0 - (1.0 - f) * s);
+        double p = (double)v * (1.0 - s);
+        double q = (double)v * (1.0 - f * s);
+        double t = (double)v * (1.0 - (1.0 - f) * s);
         
         double r, g, b;
         switch (i % 6) {
@@ -152,7 +151,7 @@ public class Engine {
         }
         return (0xFF << 24) | ((int)(r * 255) << 16) | ((int)(g * 255) << 8) | (int)(b * 255);
     }
-    
+
     /// Turtle operations - pure logic, no rendering
     private void xform(int dx, int dy, float delta) {
         st.d += delta;
@@ -190,7 +189,7 @@ public class Engine {
         case "lt": xform(0, 0, n);              break;   /// left turn
         ///< coloring
         case "pc":                                       /// pen color (HSV)
-            st.fg = HSVColor(n);
+            st.fg = HSVColor(n, 1.0f, 1.0f);
             add(new OpColor(st.fg));            break;
         case "fg":                                       /// foreground color (RGB)
             st.fg = RGBColor(n);
