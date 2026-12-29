@@ -5,19 +5,38 @@ from PyQt5.QtCore import Qt, QRect, QPoint, QThread, pyqtSignal
 from PyQt5.QtGui import QImage, QPainter, QPen, QColor
 from PyQt5.QtWidgets import QApplication, QMainWindow, QWidget, QStatusBar
 
-WIDTH  = 640
-HEIGHT = 480
-ITER   = 150
+WIDTH  = 512
+HEIGHT = 512 
+ITER   = 200
 
+import colorsys
+
+def build_palette_hsv(max_iter):
+    """Precompute 32-bit ARGB integers (0xFFRRGGBB) across a smooth full HSV spectrum."""
+    palette = [0xFF000000] * (max_iter + 1)
+    for i in range(1, max_iter):
+        # Hue cycles smoothly across 0.0 -> 1.0 (use 0.67 start for deep blue outer background)
+        h = (0.60 + 1.6 * (i / max_iter)) % 1.0      # 1.6 cycle, starting at 0.67 blue hue
+        s = 0.85                                     # less saturation
+        v = 0.8                                      # less bright 
+        r, g, b = colorsys.hsv_to_rgb(h, s, v)
+        palette[i] = (
+            0xFF000000
+            | (int(r * 255) << 16)
+            | (int(g * 255) << 8)
+            | int(b * 255)
+        )
+    palette[max_iter] = 0xFF000000  # Interior of Mandelbrot set stays black
+    return palette
 
 def build_palette_argb(max_iter):
     """Precompute 32-bit ARGB integers (0xFFRRGGBB) matching Android ARGB_8888."""
     palette = [0xFF000000] * (max_iter + 1)
     for i in range(1, max_iter + 1):
         t = i / max_iter
-        r = int(min(255, 255 * (1.5 * t) ** 0.7))
-        g = int(min(255, 255 * (t ** 1.6)))
-        b = int(min(255, 255 * (0.5 + 0.5 * (1.0 - t)) * (t ** 0.5) * 1.4))
+        r = int(min(255, 255 * (5.0 * t) ** 0.8))
+        g = int(min(255, 255 * ((1.6 * t) ** 1.4)))
+        b = int(min(255, 255 * (0.5 + 0.5 * (1.0 - t)) * (t ** 0.5) * 0.9))
         palette[i] = 0xFF000000 | (r << 16) | (g << 8) | b
     palette[max_iter] = 0xFF000000
     return palette
@@ -42,7 +61,7 @@ class RenderWorker(QThread):
 
     def run(self):
         t0 = time.perf_counter()
-        palette = build_palette_argb(self.max_iter)
+        palette = build_palette_hsv(self.max_iter)
         dx = (self.xmax - self.xmin) / WIDTH
         dy = (self.ymax - self.ymin) / HEIGHT
         max_iter = self.max_iter
@@ -84,8 +103,10 @@ class MandelbrotCanvas(QWidget):
         self.status_bar = status_bar
         self.setFixedSize(WIDTH, HEIGHT)
 
-        self.xmin, self.xmax = -2.0, 1.0
-        self.ymin, self.ymax = -1.125, 1.125
+        self.xmin, self.xmax = -2.5, 1.0
+        self.ymin, self.ymax = -1.5, 1.5
+#        self.xmin, self.xmax = -0.75-0.22, -0.75+0.22
+#        self.ymin, self.ymax = 0.125-0.22,0.125+0.22
         self.max_iter = ITER
 
         self.image = QImage(WIDTH, HEIGHT, QImage.Format_ARGB32)
@@ -142,8 +163,8 @@ class MandelbrotCanvas(QWidget):
             self.drag_start = event.pos()
             self.drag_end = event.pos()
         elif event.button() == Qt.RightButton:
-            self.xmin, self.xmax = -2.0, 1.0
-            self.ymin, self.ymax = -1.125, 1.125
+            self.xmin, self.xmax = -2.5, 1.5
+            self.ymin, self.ymax = -1.5, 1.5
             self.max_iter = ITER
             self.start_render()
 
