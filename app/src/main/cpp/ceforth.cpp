@@ -384,16 +384,18 @@ constexpr Code g_rom[] = {
          else { RDROP(1); ip++; }),                  /// * yes, bail!
     CODE("_loop",
          if (GT(RTOP2, RTOP += DU1)) { JMP_YIELD(); }///> loop done? no, loop back
-         else { RDROP(2); ip++; }),                  /// * pop off counters
+         else { RDROP(3); ip++; }),                  /// * pop off (leave_tgt, limit, index)
     CODE("_bran", JMP()),                            ///< unconditional jmp
     CODE("_0bran",if (ZEQ(POP())) JMP(); else ip++), /// conditional jmp
     CODE("_vbran",
          IU tgt = *ip;                               /// * does> target token (0 if none)
          PUSH(OFF(ip + 1));                          /// * put param addr on tos
          if (tgt) ip = XT(tgt); else UNNEST()),      /// * jump to does> body, or return
-    CODE("_for", RPUSH(POP())),
-    CODE("_do",                                      /// ( limit start -- )
-         DU t = POP(); DU n = POP(); RPUSH(n); RPUSH(t)),
+    CODE("_for", RPUSH(POP())),                      /// * push counter
+    CODE("_do",                                      /// ( limit start -- ), RS: ( -- leave_tgt limit start )
+         IU tgt = *ip++;
+         DU t = POP(); DU n = POP();
+         RPUSH((DU)tgt); RPUSH(n); RPUSH(t)),
     CODE("_to",  IU i = POPI(); CELL(i) = POP()),    /// runtime of compiled "to" ( n addr -- )
     CODE("_is",  IU t = POPI(); ICELL(POPI()) = t),  /// runtime of compiled "is" ( addr tok -- )
     ///
@@ -548,13 +550,21 @@ constexpr Code g_rom[] = {
          PUSH(HERE);
          PUSH(h)),
     /// @}
-    /// @}
-    /// @defgroup DO..LOOP loops
+    /// @defgroup DO..LOOP loops (3-cell RS frame: leave_tgt, limit, index)
     /// @{
-    IMMD("do" ,     add_xt("_do"); PUSH(HERE)),      /// do ( -- here )
+    IMMD("do" ,                                      /// do ( -- leave_here loop_here )
+         add_xt("_do");
+         PUSH(HERE);                                 /// save leave target patch slot
+         add_iu(0);
+         PUSH(HERE)),                                /// save loop body start
     CODE("i",       PUSH(RTOP)),
-    CODE("leave",   RDROP(2); UNNEST()),             /// NOTE: exits the word, not just the loop
-    IMMD("loop",    add_xt("_loop"); SETJMP()),      /// loop ( here -- )
+    CODE("j",       PUSH(rp[-4])),                   /// outer DO...LOOP index (3 cells below inner)
+    CODE("leave",   RDROP(2); ip = XT(RPOP())),      /// drop index & limit, jump to leave_tgt
+    CODE("unloop",  RDROP(3)),                       /// drop DO...LOOP 3-cell frame
+    IMMD("loop",                                     /// loop ( leave_here loop_here -- )
+         add_xt("_loop");
+         SETJMP();                                   /// compile loop body start
+         ICELL(POPI()) = HERE_TGT),                  /// backfill leave_tgt past _loop
     /// @}
     /// @defgroup return stack op
     /// @{
@@ -641,7 +651,7 @@ constexpr Code g_rom[] = {
     CODE("?",     IU w = POPI(); dot(DOT, CELL(w))),         /// w --
     CODE(",",     DU n = POP(); add_du(n)),                  /// n -- , compile a cell
     CODE("cells", tos = tos * sizeof(DU)),                   /// n -- n'
-    CODE("allot", IU n = POPI(); HERE += n),                 /// n --
+    CODE("allot", int n = POPI(); HERE += n),                /// n --
     CODE("th",    tos = nos + tos * sizeof(DU); FILL()),     /// w i -- w'
     /// @}
 #if DO_MULTITASK
@@ -933,4 +943,3 @@ int forth_vm(const char *line, void(*hook)(int, const char*)) {
     
     return vm.state == STOP;             /// * shell ended (bye)
 }
-
