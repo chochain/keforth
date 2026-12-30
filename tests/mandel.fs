@@ -1,7 +1,7 @@
-512  constant W
-512  constant H
-200  constant ITER
-4096 constant F2I                   \ 1/256 * 1/256
+512      constant W
+512      constant H
+256      constant ITER
+$1000000 constant F2I               \ 1.0 = $1000000 i.e. 8.24 fixed
 
 \ Pack 8-bit R, G, B into 32-bit ARGB (0xAARRGGBB)
 : color ( iter -- argb )
@@ -25,7 +25,7 @@
   do                              \ ITER on stack (default return)
     zx dup F2I */ to x2           \ x2 = zx^2
     zy dup F2I */ to y2           \ y2 = zy^2
-    x2 y2 + 16384 >               \ |z| > 4.0 (4 * 4096 = 16384)
+    x2 y2 + $4000000 >            \ |z| > 4.0 (4 * $1000000)
     if drop i leave then
     zx zy F2I */ 2* cy + to zy    \ zy = 2*zx*zy + cy
     x2 y2 - cx +  to zx           \ zx = x^2 - y^2 + cx
@@ -33,22 +33,40 @@
 
 create row W cells allot
 
-14336 value dX 10240 value minX   \ [-2.5, +1.0]
-12288 value dY  6144 value minY   \ [-1.5, +1.5]
+0 value dX 0 value minX
+0 value dY 0 value minY
 
 : one_row ( -- )                  \ create one row of pixels
   W 0 do
     i dX W */ minX - to cx        \ cx in [-2.5, +1.0]
-    iter color
-    row i cells + !
+    iter color                    \ calculate color
+    row i cells + !               \ store in buffer
   loop ;
 
 : mandel ( -- )
-  W H s" logo raw %d %d" java
+  s" logo cs" java
+  clock negate
   H 0 do
     i dY H */ minY - to cy        \ cy in [-1.5, +1.5]
-    one_row
+    one_row                       \ scan one row
     i row W blit                  \ ( y addr len -- )
-  loop ;
+  loop
+  clock + . ." msec." cr ;
 
-\ mandel
+: reset
+  W H s" logo raw %d %d" java
+  $3800000 to dX $2800000 to minX  \ [-2.5, +1.0] (3.5 = $38z5, 2.5=$28z5)
+  $3000000 to dY $1800000 to minY  \ [-1.5, +1.5] (3.0 = $30z5, 1.5=$18z5)
+  mandel ;
+
+: zoom ( cx cy span -- )
+  dup to dX H W */ to dY
+  dY 2/ swap - to minY
+  dX 2/ swap - to minX
+  mandel ;
+
+: seahorse
+  -$C00000 $100000 $400000 zoom ;
+
+\ reset
+\ seahorse
