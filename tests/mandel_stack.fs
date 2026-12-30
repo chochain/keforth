@@ -93,9 +93,8 @@ create row W cells allot
 
 : seahorse
   -$C00000 $100000 $400000  zoom ;
-: bulb
+: manjushri
   -$FD9EF1 -$46A969 $13FC33 zoom ;
 
-\ Run full view:
-\ reset
-\ seahorse or blub
+\ reset                     \ to init or reset the scene
+\ seahorse or manjushri     \ to challenge or fancy
