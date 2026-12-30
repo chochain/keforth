@@ -113,6 +113,10 @@ class MandelbrotCanvas(QWidget):
         self.status_bar = status_bar
         self.setFixedSize(DISP_W, DISP_H)
 
+
+        # Rest      Re[-2.50000,  1.000000] Im[-1.500000,-1.500000]
+        # Manjushri Re[-1.02974, -0.951673] Im[-0.315056,-0.236989]
+
         self.xmin, self.xmax = -2.5, 1.0
         self.ymin, self.ymax = -1.5, 1.5
         self.max_iter = ITER
