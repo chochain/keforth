@@ -1,24 +1,24 @@
+import colorsys
 import struct
 import sys
 import time
-from PyQt5.QtCore import Qt, QRect, QPoint, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QRect, QThread, pyqtSignal
 from PyQt5.QtGui import QImage, QPainter, QPen, QColor
 from PyQt5.QtWidgets import QApplication, QMainWindow, QWidget, QStatusBar
 
-WIDTH  = 512
-HEIGHT = 512 
-ITER   = 200
-
-import colorsys
+BUF_W  = 512
+BUF_H  = 512
+DISP_W = 538      # Matches 1008px Logo2 scaled by 576/1080 in scrcpy -m 1024
+DISP_H = 538
+ITER   = 256
 
 def build_palette_hsv(max_iter):
-    """Precompute 32-bit ARGB integers (0xFFRRGGBB) across a smooth full HSV spectrum."""
+    """Precompute 32-bit ARGB integers (0xFFRRGGBB) matching mandel.fs HSV table."""
     palette = [0xFF000000] * (max_iter + 1)
     for i in range(1, max_iter):
-        # Hue cycles smoothly across 0.0 -> 1.0 (use 0.67 start for deep blue outer background)
-        h = (0.60 + 1.6 * (i / max_iter)) % 1.0      # 1.6 cycle, starting at 0.67 blue hue
-        s = 0.85                                     # less saturation
-        v = 0.8                                      # less bright 
+        h = (0.60 + 1.6 * (i / max_iter)) % 1.0
+        s = 0.85
+        v = 0.80
         r, g, b = colorsys.hsv_to_rgb(h, s, v)
         palette[i] = (
             0xFF000000
@@ -26,8 +26,9 @@ def build_palette_hsv(max_iter):
             | (int(g * 255) << 8)
             | int(b * 255)
         )
-    palette[max_iter] = 0xFF000000  # Interior of Mandelbrot set stays black
+    palette[max_iter] = 0xFF000000
     return palette
+
 
 def build_palette_argb(max_iter):
     """Precompute 32-bit ARGB integers (0xFFRRGGBB) matching Android ARGB_8888."""
@@ -41,6 +42,16 @@ def build_palette_argb(max_iter):
     palette[max_iter] = 0xFF000000
     return palette
 
+def build_palette_forth(max_iter):
+    """Exact match for Forth mandel.fs color word (0xFFRRGGBB)."""
+    palette = [0xFF000000] * (max_iter + 1)
+    for i in range(max_iter):
+        r = (i * 11) & 255
+        g = (i * 19) & 255
+        b = (i * 32) & 255
+        palette[i] = 0xFF000000 | (r << 16) | (g << 8) | b
+    palette[max_iter] = 0xFF000000
+    return palette
 
 class RenderWorker(QThread):
     """Background thread computing one scanline at a time (mirrors Eforth thread)."""
@@ -62,20 +73,20 @@ class RenderWorker(QThread):
     def run(self):
         t0 = time.perf_counter()
         palette = build_palette_hsv(self.max_iter)
-        dx = (self.xmax - self.xmin) / WIDTH
-        dy = (self.ymax - self.ymin) / HEIGHT
+        dx = (self.xmax - self.xmin) / BUF_W
+        dy = (self.ymax - self.ymin) / BUF_H
         max_iter = self.max_iter
         xmin = self.xmin
-        packer = struct.Struct(f"<{WIDTH}I")  # Pack row of uint32 ARGB pixels
+        packer = struct.Struct(f"<{BUF_W}I")
 
-        row_pixels = [0] * WIDTH
+        row_pixels = [0] * BUF_W
 
-        for y in range(HEIGHT):
+        for y in range(BUF_H):
             if self._cancel:
                 return
 
             cy = self.ymin + y * dy
-            for x in range(WIDTH):
+            for x in range(BUF_W):
                 cx = xmin + x * dx
                 zx = 0.0
                 zy = 0.0
@@ -90,7 +101,6 @@ class RenderWorker(QThread):
                     it += 1
                 row_pixels[x] = palette[it]
 
-            # Emit raw row bytes (equivalent to onNativeBlit(y, pixels))
             self.row_ready.emit(y, packer.pack(*row_pixels))
 
         if not self._cancel:
@@ -101,15 +111,13 @@ class MandelbrotCanvas(QWidget):
     def __init__(self, status_bar):
         super().__init__()
         self.status_bar = status_bar
-        self.setFixedSize(WIDTH, HEIGHT)
+        self.setFixedSize(DISP_W, DISP_H)
 
         self.xmin, self.xmax = -2.5, 1.0
         self.ymin, self.ymax = -1.5, 1.5
-#        self.xmin, self.xmax = -0.75-0.22, -0.75+0.22
-#        self.ymin, self.ymax = 0.125-0.22,0.125+0.22
         self.max_iter = ITER
 
-        self.image = QImage(WIDTH, HEIGHT, QImage.Format_ARGB32)
+        self.image = QImage(BUF_W, BUF_H, QImage.Format_ARGB32)
         self.image.fill(QColor(24, 24, 24))
 
         self.drag_start = None
@@ -133,15 +141,17 @@ class MandelbrotCanvas(QWidget):
         self.worker.start()
 
     def on_row_ready(self, y, row_bytes):
-        # Copy row bytes directly into QImage scanline buffer
         ptr = self.image.scanLine(y)
-        ptr.setsize(WIDTH * 4)
+        ptr.setsize(BUF_W * 4)
         ptr[:] = row_bytes
-        self.update(0, y, WIDTH, 1)  # Repaint dirty scanline
+        # Map buffer scanline y to scaled display dirty rect
+        dy_disp = int(y * DISP_H / BUF_H)
+        dh_disp = max(2, int(DISP_H / BUF_H) + 2)
+        self.update(0, dy_disp, DISP_W, dh_disp)
 
         if y % 16 == 0:
             elapsed = time.perf_counter() - self.t0
-            self.status_bar.showMessage(f"Rendering row {y}/{HEIGHT}... ({elapsed:.2f}s)")
+            self.status_bar.showMessage(f"Rendering row {y}/{BUF_H}... ({elapsed:.2f}s)")
 
     def on_finished(self, elapsed):
         self.status_bar.showMessage(
@@ -151,7 +161,8 @@ class MandelbrotCanvas(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.drawImage(0, 0, self.image)
+        # Scale 512x512 buffer cleanly to 538x538 widget (mirrors Logo2 dstRect)
+        painter.drawImage(self.rect(), self.image)
 
         if self.drag_start and self.drag_end:
             painter.setPen(QPen(Qt.white, 1, Qt.DashLine))
@@ -163,7 +174,7 @@ class MandelbrotCanvas(QWidget):
             self.drag_start = event.pos()
             self.drag_end = event.pos()
         elif event.button() == Qt.RightButton:
-            self.xmin, self.xmax = -2.5, 1.5
+            self.xmin, self.xmax = -2.5, 1.0
             self.ymin, self.ymax = -1.5, 1.5
             self.max_iter = ITER
             self.start_render()
@@ -183,16 +194,17 @@ class MandelbrotCanvas(QWidget):
             if rect.width() < 5 or rect.height() < 5:
                 return
 
-            dx = (self.xmax - self.xmin) / WIDTH
-            dy = (self.ymax - self.ymin) / HEIGHT
+            # Map display coordinates (DISP_W x DISP_H) back to complex plane
+            dx = (self.xmax - self.xmin) / DISP_W
+            dy = (self.ymax - self.ymin) / DISP_H
 
             left = max(0, rect.left())
-            right = min(WIDTH, rect.right())
+            right = min(DISP_W, rect.right())
             top = max(0, rect.top())
-            bottom = min(HEIGHT, rect.bottom())
+            bottom = min(DISP_H, rect.bottom())
 
             span_x = (right - left) * dx
-            span_y = span_x * (HEIGHT / WIDTH)
+            span_y = span_x * (DISP_H / DISP_W)
             mid_y = self.ymin + ((top + bottom) * 0.5) * dy
 
             self.xmin = self.xmin + left * dx
@@ -213,8 +225,10 @@ class MandelbrotCanvas(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PyQt5 Line-by-Line Mandelbrot (Drag to Zoom, Right-Click to Reset)")
+        self.setWindowTitle("PyQt5 Mandelbrot (512x512 -> 538x538 scrcpy match)")
         status = QStatusBar()
+        status.setFixedHeight(20)
+        status.setSizeGripEnabled(False)
         self.setStatusBar(status)
         self.setCentralWidget(MandelbrotCanvas(status))
 
