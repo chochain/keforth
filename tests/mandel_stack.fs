@@ -1,0 +1,99 @@
+512      constant W
+512      constant H
+256      constant ITER
+$1000000 constant F2I                  \ 24-bit fixed-point (1.0 = $1000000)
+
+\ Pack 8-bit R, G, B into 32-bit ARGB (0xFFRRGGBB)
+: argb ( r g b -- color )
+  255 and swap
+  255 and 8  lshift or swap
+  255 and 16 lshift or
+  $FF000000 or ;
+
+\ Integer HSV -> ARGB (h: 0..1535, s: 0..255, v: 0..255; pure if..then, no CASE needed)
+0 value _v  0 value _p  0 value _q  0 value _t  0 value _f
+
+: hsv>argb ( h s v -- color )
+  to _v
+  dup _v 255 rot - 255 */ to _p
+  over 255 and to _f
+  over _f 255 */ 255 swap - _v swap 255 */ to _q
+  swap 255 _f - 255 */ 255 swap - _v swap 255 */ to _t
+  8 rshift 6 mod                       \ sector 0..5
+  dup 0=  if drop _v _t _p argb exit then
+  dup 1 = if drop _q _v _p argb exit then
+  dup 2 = if drop _p _v _t argb exit then
+  dup 3 = if drop _p _q _v argb exit then
+  dup 4 = if drop _t _p _v argb exit then
+  drop _v _p _q argb ;
+
+create pal ITER 1+ cells allot       \ palette lookup table
+
+: init_pal ( -- )
+  ITER 0 do
+    i 2458 ITER */ 922 + 1536 mod
+    217 204 hsv>argb
+    pal i cells + !
+  loop
+  $FF000000 pal ITER cells + ! ;
+
+0 value cx  0 value cy
+
+\ Stack-only escape iteration: zero VALUE reads/writes in hot loop!
+: iter ( -- n )
+\  in-bulb? if ITER exit then
+  0 0                                  ( zx zy )
+  ITER 0 do
+    over dup F2I */                    ( zx zy x2 )
+    over dup F2I */                    ( zx zy x2 y2 )
+    2dup + $4000000 >                  \ |z|^2 > 4.0?
+    if 2drop 2drop i unloop exit
+    then
+    - cx + >r                          ( zx zy R: next_zx )
+    F2I */ 2* cy +                     ( next_zy R: next_zx )
+    r> swap                            ( next_zx next_zy )
+  loop
+  2drop ITER ;
+
+create row W cells allot
+
+0 value dX  0 value minX                \ Re
+0 value dY  0 value minY                \ Im
+
+: one_row ( -- )
+  W 0 do
+    i dX W */ minX - to cx
+    pal iter cells + @
+    row i cells + !
+  loop ;
+
+: mandel ( -- )
+  s" logo cs" java
+  clock negate
+  H 0 do
+    i dY H */ minY - to cy
+    one_row
+    i row W blit
+  loop
+  clock + . ." msec." cr ;
+
+: reset
+  W H s" logo raw %d %d" java
+  init_pal
+  $3800000 to dX $2800000 to minX  \ [-2.5, +1.0] (3.5 = $38z5, 2.5=$28z5)
+  $3000000 to dY $1800000 to minY  \ [-1.5, +1.5] (3.0 = $30z5, 1.5=$18z5)
+  mandel ;
+
+: zoom ( cx cy span -- )
+  dup to dX H W */ to dY
+  dY 2/ swap - to minY
+  dX 2/ swap - to minX
+  mandel ;
+
+: seahorse
+  -$C00000 $100000 $400000 zoom ;
+
+
+\ Run full view:
+\ reset
+\ seahorse
