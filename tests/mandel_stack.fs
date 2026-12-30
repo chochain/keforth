@@ -2,6 +2,7 @@
 512      constant H
 256      constant ITER
 $1000000 constant F2I                  \ 24-bit fixed-point (1.0 = $1000000)
+6 256 *  constant SEC                  \ 6 sector of 256 divisions
 
 \ Pack 8-bit R, G, B into 32-bit ARGB (0xFFRRGGBB)
 : argb ( r g b -- color )
@@ -10,16 +11,16 @@ $1000000 constant F2I                  \ 24-bit fixed-point (1.0 = $1000000)
   255 and 16 lshift or
   $FF000000 or ;
 
-\ Integer HSV -> ARGB (h: 0..1535, s: 0..255, v: 0..255; pure if..then, no CASE needed)
-0 value _v  0 value _p  0 value _q  0 value _t  0 value _f
+0 value _h  0 value _s  0 value _v
+0 value _p  0 value _q  0 value _t  0 value _f
 
 : hsv>argb ( h s v -- color )
-  to _v
-  dup _v 255 rot - 255 */ to _p
-  over 255 and to _f
-  over _f 255 */ 255 swap - _v swap 255 */ to _q
-  swap 255 _f - 255 */ 255 swap - _v swap 255 */ to _t
-  8 rshift 6 mod                       \ sector 0..5
+  to _v  to _s  to _h
+  _v 255 _s - 255 */ to _p                      \ p = v * (255 - s) / 255
+  _h 255 and to _f                              \ f = h & 255
+  255 _s _f 255 */ - _v swap 255 */ to _q       \ q = v * (255 - s*f/255) / 255
+  255 _s 255 _f - 255 */ - _v swap 255 */ to _t \ t = v * (255 - s*(255-f)/255) / 255
+  _h 8 rshift 6 mod                    \ sector 0..5 from _h!
   dup 0=  if drop _v _t _p argb exit then
   dup 1 = if drop _q _v _p argb exit then
   dup 2 = if drop _p _v _t argb exit then
@@ -27,15 +28,15 @@ $1000000 constant F2I                  \ 24-bit fixed-point (1.0 = $1000000)
   dup 4 = if drop _t _p _v argb exit then
   drop _v _p _q argb ;
 
-create pal ITER 1+ cells allot       \ palette lookup table
+create pal ITER 1+ cells allot         \ palette lookup table
 
 : init_pal ( -- )
   ITER 0 do
-    i 2458 ITER */ 922 + 1536 mod
-    217 204 hsv>argb
-    pal i cells + !
+    i 2458 ITER */ 922 + SEC mod       \ 922 = 0.60*SEC, 2458 = 1.6*SEC
+    217 204 hsv>argb                   \ s = 217 (~0.85*256)
+    pal i cells + !                    \ v = 204 (~0.80*256)
   loop
-  $FF000000 pal ITER cells + ! ;
+  $FF000000 pal ITER cells + ! ;       \ pal[ITER] = black interior
 
 0 value cx  0 value cy
 
@@ -91,9 +92,10 @@ create row W cells allot
   mandel ;
 
 : seahorse
-  -$C00000 $100000 $400000 zoom ;
-
+  -$C00000 $100000 $400000  zoom ;
+: bulb
+  -$FD9EF1 -$46A969 $13FC33 zoom ;
 
 \ Run full view:
 \ reset
-\ seahorse
+\ seahorse or blub
