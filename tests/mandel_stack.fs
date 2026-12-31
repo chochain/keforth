@@ -2,7 +2,7 @@
 512      constant H
 256      constant ITER
 $1000000 constant F2I                  \ 24-bit fixed-point (1.0 = $1000000)
-6 256 *  constant SEC                  \ 6 sector of 256 divisions
+6 256 *  constant SEC                  \ 6 sectors of 256 divisions
 
 \ Pack 8-bit R, G, B into 32-bit ARGB (0xFFRRGGBB)
 : argb ( r g b -- color )
@@ -33,8 +33,8 @@ create pal ITER 1+ cells allot         \ palette lookup table
 : init_pal ( -- )
   ITER 0 do
     i 2458 ITER */ 922 + SEC mod       \ 922 = 0.60*SEC, 2458 = 1.6*SEC
-    217 204 hsv>argb                   \ s = 217 (~0.85*256)
-    pal i cells + !                    \ v = 204 (~0.80*256)
+    217 255 hsv>argb                   \ s = 217 (~0.85*256), v = 1.0
+    pal i cells + !
   loop
   $FF000000 pal ITER cells + ! ;       \ pal[ITER] = black interior
 
@@ -78,23 +78,24 @@ create row W cells allot
   loop
   clock + . ." msec." cr ;
 
-: reset
-  W H s" logo raw %d %d" java
-  init_pal
-  $3800000 to dX $2800000 to minX  \ [-2.5, +1.0] (3.5 = $38z5, 2.5=$28z5)
-  $3000000 to dY $1800000 to minY  \ [-1.5, +1.5] (3.0 = $30z5, 1.5=$18z5)
-  mandel ;
-
 : zoom ( cx cy span -- )
   dup to dX H W */ to dY
   dY 2/ swap - to minY
   dX 2/ swap - to minX
   mandel ;
 
-: seahorse
-  -$C00000 $100000 $400000  zoom ;
-: manjushri
-  -$FD9EF1 -$46A969 $13FC33 zoom ;
+: reset
+  W H s" logo raw %d %d" java
+  init_pal
+  -$C00000 $0 $3800000 zoom ; \ [-2.5, +1.0] (3.5 = $38z5, 2.5=$28z5)
+                              \ [-1.5, +1.5] (3.0 = $30z5, 1.5=$18z5)
+: demo ( -- )
+  ." core     " reset
+  ." seahorse " -$C00000  $100000  $400000 zoom
+  ." firey    " $455c55   -$957447 $6bc6b  zoom
+  ." manjusri " -$FD9EF1  -$46A969 $13FC33 zoom
+  ." tesla    " -$1038000 -$476000 $6600 zoom
+  ." turbula  " -$1033000 -$413000 $8000 zoom ;
 
-\ reset                     \ to init or reset the scene
-\ seahorse or manjushri     \ to challenge or fancy
+\ reset                       \ to init or reset the scene
+\ seahorse, manjushri, tesla  \ to challenge or fancy
