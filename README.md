@@ -8,8 +8,8 @@ Every year, millions of perfectly functional Android phones become e-waste becau
 
 <img alt="logo" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png" width="800"/>
 
-| | |
-|:--|:--|
+|Mandelbrot benchmark (vs Python) |512x512x256 Mandelbrot|
+|:--:|:--:|
 |<img alt="mandel2" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip02.png" width="400"/>|<img alt="mandel4" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip04.png" width="400"/>|
 
 ---
