@@ -4,13 +4,21 @@ import sys
 import time
 from PyQt5.QtCore import Qt, QRect, QThread, pyqtSignal
 from PyQt5.QtGui import QImage, QPainter, QPen, QColor
-from PyQt5.QtWidgets import QApplication, QMainWindow, QWidget, QStatusBar
+from PyQt5.QtWidgets import QApplication, QMainWindow, QWidget, QLabel, QVBoxLayout
 
 BUF_W  = 512
 BUF_H  = 512
 DISP_W = 538      # Matches 1008px Logo2 scaled by 576/1080 in scrcpy -m 1024
 DISP_H = 538
 ITER   = 256
+F2I    = 0x1000000  # 8.24 fixed-point scale (1.0 = $1000000)
+
+
+def fmt_hex24(val):
+    """Format a float into 8.24 fixed-point Forth hex (e.g. -$C00000 or $200000)."""
+    iv = int(round(val * F2I))
+    return f"-${-iv:X}" if iv < 0 else f"${iv:X}"
+
 
 def build_palette_hsv(max_iter):
     """Precompute 32-bit ARGB integers (0xFFRRGGBB) matching mandel.fs HSV table."""
@@ -42,6 +50,7 @@ def build_palette_argb(max_iter):
     palette[max_iter] = 0xFF000000
     return palette
 
+
 def build_palette_forth(max_iter):
     """Exact match for Forth mandel.fs color word (0xFFRRGGBB)."""
     palette = [0xFF000000] * (max_iter + 1)
@@ -52,6 +61,7 @@ def build_palette_forth(max_iter):
         palette[i] = 0xFF000000 | (r << 16) | (g << 8) | b
     palette[max_iter] = 0xFF000000
     return palette
+
 
 class RenderWorker(QThread):
     """Background thread computing one scanline at a time (mirrors Eforth thread)."""
@@ -108,13 +118,13 @@ class RenderWorker(QThread):
 
 
 class MandelbrotCanvas(QWidget):
-    def __init__(self, status_bar):
+    def __init__(self, status_row1, status_row2):
         super().__init__()
-        self.status_bar = status_bar
+        self.status_row1 = status_row1
+        self.status_row2 = status_row2
         self.setFixedSize(DISP_W, DISP_H)
 
-
-        # Rest      Re[-2.50000,  1.000000] Im[-1.500000,-1.500000]
+        # Reset     Re[-2.50000,  1.000000] Im[-1.500000, 1.500000]
         # Manjushri Re[-1.02974, -0.951673] Im[-0.315056,-0.236989]
 
         self.xmin, self.xmax = -2.5, 1.0
@@ -128,7 +138,16 @@ class MandelbrotCanvas(QWidget):
         self.drag_end = None
         self.worker = None
 
+        self.update_hex_row()
         self.start_render()
+
+    def update_hex_row(self):
+        cx = (self.xmin + self.xmax) * 0.5
+        cy = (self.ymin + self.ymax) * 0.5
+        span = self.xmax - self.xmin
+        cmd = f"{fmt_hex24(cx)} {fmt_hex24(cy)} {fmt_hex24(span)} zoom"
+        self.status_row2.setText(f"8.24 Hex: {cmd}")
+        print(cmd)
 
     def start_render(self):
         if self.worker is not None and self.worker.isRunning():
@@ -155,13 +174,14 @@ class MandelbrotCanvas(QWidget):
 
         if y % 16 == 0:
             elapsed = time.perf_counter() - self.t0
-            self.status_bar.showMessage(f"Rendering row {y}/{BUF_H}... ({elapsed:.2f}s)")
+            self.status_row1.setText(f"Rendering row {y}/{BUF_H}... ({elapsed:.2f}s)")
 
     def on_finished(self, elapsed):
-        self.status_bar.showMessage(
+        self.status_row1.setText(
             f"Done in {elapsed:.2f}s | iter={self.max_iter} | "
             f"Re:[{self.xmin:.6g}, {self.xmax:.6g}] Im:[{self.ymin:.6g}, {self.ymax:.6g}]"
         )
+        self.update_hex_row()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -230,11 +250,25 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PyQt5 Mandelbrot (512x512 -> 538x538 scrcpy match)")
-        status = QStatusBar()
-        status.setFixedHeight(20)
-        status.setSizeGripEnabled(False)
-        self.setStatusBar(status)
-        self.setCentralWidget(MandelbrotCanvas(status))
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 2)
+        layout.setSpacing(1)
+
+        row1 = QLabel()
+        row2 = QLabel()
+        for lbl in (row1, row2):
+            lbl.setFixedHeight(18)
+            lbl.setContentsMargins(6, 0, 6, 0)
+            lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        canvas = MandelbrotCanvas(row1, row2)
+        layout.addWidget(canvas)
+        layout.addWidget(row1)
+        layout.addWidget(row2)
+
+        self.setCentralWidget(container)
 
 
 if __name__ == "__main__":
