@@ -1,4 +1,117 @@
-# keForth - Forth in Kotlin
+# keForth - eForth in Kotlin (and now Java)
+
+**Turning Retired Android Phones into Live-Scriptable Embedded Nodes, Displays, and Edge Compute Engines**
+
+Every year, hundreds of millions of perfectly functional Android smartphones are retired into drawers or discarded as e-waste simply because their OS updates have stopped or their batteries have degraded. Yet inside even a decade-old phone sits a multi-core ARM64 processor, gigabytes of RAM, a high-DPI touchscreen, Wi-Fi/Bluetooth radios, cameras, and a suite of MEMS sensors—far more hardware than most purpose-built microcontrollers or smart-home hubs.
+
+**keForth** gives these devices a second life. By embedding a lightweight, zero-compile C++ **eForth** virtual machine directly inside an Android app (`com.gnii.keforth`), keForth transforms spare Android hardware into an interactive, programmable workstation, sensor hub, and graphics terminal—with no cloud dependencies, no heavy SDK builds, and instant live iteration.
+
+
+|---|---|---|
+|<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png/>|<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip02.png/>|
+<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip04.png/>|
+
+---
+
+## Why Repurpose Old Phones with keForth?
+
+* **Zero New Hardware Required:** Reuse phones you already own (even devices with swollen or removed batteries wired to an external 5V supply) instead of buying new development boards, displays, and sensor modules.
+* **Native C++ Performance on Older Silicon:** Built around a compact, register-cached token-threaded C++ Forth engine (`ceforth`), keForth runs unboxed integer and fixed-point arithmetic directly on ARM64 registers. Even on a 2016 mid-range phone (Snapdragon 625 / Cortex-A53), keForth renders a `512 × 512` (256-iteration) Mandelbrot set faster than desktop CPython on an Intel Core i5/i7 iMac.
+* **Interactive REPL & Scriptable Hardware:** Test words, read hardware sensors, control UI elements, and blit graphics live from the on-device console or over `adb`—eliminating the slow edit-compile-flash cycle.
+* **Tiny Memory Footprint:** Separates uniform dictionary headers from a compact parameter memory block (`pmem`), keeping memory predictable and cache-friendly while leaving plenty of headroom for framebuffers and lookup tables.
+
+---
+
+## Architecture Overview
+
+keForth bridges a portable C++ Forth core with Android's UI, graphics, and sensor subsystems through a minimal JNI layer:
+
+```text
++---------------------------------------------------------------+
+|                        Android UI Layer                       |
+|  MainActivity  <--->  Esystem (Files/Sensors)  <--->  Logo2   |
+|                              ^                          ^     |
++------------------------------|--------------------------|-----+
+                               | JNI Bridge               |
+                        (ceforth_jni.cpp)                 |
+                               |                     js_blit()  
++------------------------------v--------------------------|-----+
+|                     ceforth Native C++ VM                     |
+|  Outer Interpreter  |  Token-Threaded Inner Loop  |   pmem    |
++---------------------------------------------------------------+
+```
+
+### Key Components
+
+* **`ceforth.cpp` / `ceforth_sys.cpp`**: Portable C++ eForth engine featuring a 32-bit/16-bit token-threaded inner interpreter, cooperative multitasking, `DO...LOOP` / `+LOOP` / `FOR...NEXT` control structures, decompiler (`see`), and memory inspection (`dump`, `words`, `dict`).
+* **`ceforth_jni.cpp`**: Lightweight JNI bridge connecting the background `Eforth` VM thread to `MainActivity` and `Elogo`.
+* **`Elogo` / `Logo2` / `AndroidBlip`**: Dual-layer graphics canvas supporting both crisp native-resolution turtle vector graphics (`fd`, `rt`, `pc`, `tt`) and hardware-scaled scanline pixel blitting (`blit`) directly from Forth `pmem`.
+* **`Esystem`**: Manages local Forth script storage (`include`, `included`, `.dir`), device sensor polling (`sense`, `sensor`), and Java API dispatch (`java`).
+
+---
+
+## Hardware & Graphics Primitives
+
+keForth extends standard eForth with words tailored for interactive Android hardware control and graphics:
+
+| Word | Stack Effect | Description |
+| :--- | :--- | :--- |
+| `blit` | `( y addr len -- )` | Blits a scanline of 32-bit `ARGB_8888` pixels directly from `pmem` to row `y` of the `Logo2` display buffer. |
+| `java` | `( p1 ... pn addr u -- )` | Formats and dispatches commands to Android (`logo`, `sensors`, `font`, `load`). |
+| `sense` | `( type period -- )` | Registers an Android hardware sensor (accelerometer, gyroscope, light, etc.) at the requested sampling period (`0` to disable). |
+| `sensor` | `( addr n -- )` | Reads `n` live sensor values into `pmem` at `addr`. |
+| `include` | `( "filename" -- )` | Loads and executes a `.fs` Forth script from the device's Forth directory. |
+| `.dir` | `( -- )` | Lists available `.fs` scripts in the local Forth workspace. |
+| `clock` | `( -- ms )` | Returns elapsed milliseconds for benchmarking and timing loops. |
+
+---
+
+## Example: Fixed-Point Mandelbrot & Scanline Blitting
+
+keForth's `blit` word maps a compact `pmem` row buffer onto a hardware-accelerated Android `Bitmap`, allowing a `512 × 512` pixel buffer to scale cleanly to fill high-DPI phone screens with minimal memory overhead:
+
+```forth
+512      constant W
+512      constant H
+256      constant ITER
+$1000000 constant F2I                  \ 8.24 fixed-point (1.0 = $1000000)
+
+create row W cells allot
+
+: mandel ( -- )
+  W H s" logo raw %d %d" java          \ allocate 512x512 ARGB buffer on Android
+  clock
+  H 0 do
+    i dY H */ minY - to cy
+    one_row                            \ compute 512 pixels into row[]
+    i row W blit                       \ push scanline via JNI to Logo2
+  loop
+  clock swap - . ." ms" cr ;
+```
+
+---
+
+## Getting Started
+
+1. **Install & Launch:** Build the Android project in Android Studio (or install the APK via `adb install`) on any spare Android device.
+2. **Push Forth Scripts:** Transfer `.fs` scripts into the app's working directory:
+   ```bash
+   adb push mandel.fs /sdcard/Download/
+   ```
+3. **Run Interactively:** Open the keForth console on the phone (or mirror it to your desktop via `scrcpy`), type `.dir` to verify your files, and run:
+   ```forth
+   include mandel.fs
+   mandel
+   ```
+   Tap the floating action button to toggle the `Logo2` graphics overlay.
+
+---
+
+Note: Though I've never tried, it's said that one can get app signed by Google [in Studio](https://developer.android.com/studio/publish/app-signing) or [uber-signer](https://github.com/patrickfav/uber-apk-signer) for release.
+
+With the mass market of Android, the rich features from all walks of life can be brought into keForth and interact with. For example, a Turtle Graphics here and many more to have fun with.
+
+## Some History
 
 My entire carrier life was spent on enterprise backend systems. I've seen a lot of Java codes. Too much maybe. When Ruby came along, I was hoping that I never have to work on any Java again.
 
@@ -10,11 +123,10 @@ I sort of appointed myself to carry the eForth lineage from Bill Muench and Dr. 
 
 I thought Java has faded quietly into the sunset. But, on one occasion, I saw a statistics on mobile phone market shares where Andriod still owns ~70% and suddenly dawned on me that Java is still alive and kicking in billions of devices. For $20, I can get one that has 64GB memory, 8-cores CPU at 2.0GHz, hi-res display, multiple cameras, WiFi, Bluetooth, GPS, G-seensor.... and the battery to run for a full day. My my my!
 
-Then I bumped into Kotlin. So, here we go again!
+Then I bumped into Kotlin. So, here we are!
 
-## Build & Run
-### Linux et al.
-Setup Waydroid, the container-based Android emulator, with Termnux. I'm sure there are other ways but, for a newbie Android app person, it gets me a comfortable place to start with.
+### Kotlin-based eForth on Linux et al.
+Though overtaken by Java. Kotlin was how this project started. Just setup Waydroid, the container-based Android emulator, with Termnux. I'm sure there are other ways but, for a newbie Android app person, it gets me a comfortable place started with.
 
 ```Bash
     # install kotlinc (either via snap or apt install)
@@ -27,25 +139,9 @@ Setup Waydroid, the container-based Android emulator, with Termnux. I'm sure the
 ```
 <img src="https://github.com/chochain/keforth/blob/main/docs/img/android_eforth_01.png" width="800" />
 
-### Android Application
-With limited hardware, this was an arduous learning experience for me. So, make sure your system is up to the task first. Install Android Studio or do what I've done following [command-line tools](https://stackoverflow.com/questions/32643297/how-to-make-an-android-app-without-using-android-studio).
+## License
 
-```Bash
-    $ git clone this_repo
-    $ cd keforth
-
-    $ gradlew build
-
-    # install app/build/outputs/apk/debug/app-debug.apk onto your device (virtual or real) for testing
-
-```
-<img src="https://github.com/chochain/keforth/blob/main/docs/img/android_keforth_01.png" width="800" />
-
-Note: Though I've never tried, it's said that one can get app signed by Google [in Studio](https://developer.android.com/studio/publish/app-signing) or [uber-signer](https://github.com/patrickfav/uber-apk-signer) for release.
-
-With the mass market of Android, the rich features from all walks of life can be brought into keForth and interact with. For example, a Turtle Graphics here and many more to have fun with.
-<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png" width="800" />
-
+Open-source for education, experimentation, and keeping capable hardware out of landfills.
 
 ## TODO
 1. Review - Android
@@ -129,4 +225,3 @@ With the mass market of Android, the rich features from all walks of life can be
     - Bliss OS ... 202506 pending next release
     - [kforth](https://github.com/dblsaiko/kforth), a more classic approach
     - [exercism - Community Solutions](https://exercism.org/tracks/kotlin/exercises/forth/solutions), over a hundred "new kids" tried this, though missing out big time without definding words
-
