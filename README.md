@@ -1,10 +1,10 @@
 # keForth - eForth in Kotlin (and now Java)
 
-**Turning Retired Android Phones into Live-Scriptable Embedded Nodes, Displays, and Edge Compute Engines**
+**Android Phones become live-scriptable nodes, displays, and edge compute engines**
 
-Every year, hundreds of millions of perfectly functional Android smartphones are retired into drawers or discarded as e-waste simply because their OS updates have stopped or their batteries have degraded. Yet inside even a decade-old phone sits a multi-core ARM64 processor, gigabytes of RAM, a high-DPI touchscreen, Wi-Fi/Bluetooth radios, cameras, and a suite of MEMS sensors—far more hardware than most purpose-built microcontrollers or smart-home hubs.
+Every year, millions of perfectly functional Android phones become e-waste because outdated or batteries died. Yet, inside sits a multi-core ARM processor, gigabytes of RAM, a high-DPI touchscreen, Wi-Fi/Bluetooth radios, cameras, and a suite of MEMS sensors—far more hardware than most purpose-built microcontrollers or smart-home hubs.
 
-**keForth** gives these devices a second life. By embedding a lightweight, zero-compile C++ **eForth** virtual machine directly inside an Android app (`com.gnii.keforth`), keForth transforms spare Android hardware into an interactive, programmable workstation, sensor hub, and graphics terminal—with no cloud dependencies, no heavy SDK builds, and instant live iteration.
+**keForth** gives them a second life. By embedding a lightweight, Forth virtual machine inside an Android app (`com.gnii.keforth`), keForth transforms spare Android hardware into an interactive, programmable workstation, sensor hub, and graphics terminal—with no cloud dependencies, no heavy SDK builds, and instant live iteration.
 
 <img alt="logo" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png" width="800"/>
 
@@ -17,7 +17,7 @@ Every year, hundreds of millions of perfectly functional Android smartphones are
 ## Why Repurpose Old Phones with keForth?
 
 * **Zero New Hardware Required:** Reuse phones you already own (even devices with swollen or removed batteries wired to an external 5V supply) instead of buying new development boards, displays, and sensor modules.
-* **Native C++ Performance on Older Silicon:** Built around a compact, register-cached token-threaded C++ Forth engine (`ceforth`), keForth runs unboxed integer and fixed-point arithmetic directly on ARM64 registers. Even on a 2016 mid-range phone (Snapdragon 625 / Cortex-A53), keForth renders a `512 × 512` (256-iteration) Mandelbrot set faster than desktop CPython on an Intel Core i5/i7 iMac.
+* **Native C++ Performance on Older Silicon:** Built around a compact, register-cached direct-threaded C++ Forth engine (`ceforth`), keForth runs unboxed integer and fixed-point arithmetic directly on ARM64 registers. Even on a 2016 mid-range phone (Snapdragon 625 / Cortex-A53), a `512 × 512` (256-iteration) Mandelbrot set redered 2x faster than desktop CPython on an Intel Core i5/i7 iMac.
 * **Interactive REPL & Scriptable Hardware:** Test words, read hardware sensors, control UI elements, and blit graphics live from the on-device console or over `adb`—eliminating the slow edit-compile-flash cycle.
 * **Tiny Memory Footprint:** Separates uniform dictionary headers from a compact parameter memory block (`pmem`), keeping memory predictable and cache-friendly while leaving plenty of headroom for framebuffers and lookup tables.
 
@@ -44,7 +44,7 @@ keForth bridges a portable C++ Forth core with Android's UI, graphics, and senso
 
 ### Key Components
 
-* **`ceforth.cpp` / `ceforth_sys.cpp`**: Portable C++ eForth engine featuring a 32-bit/16-bit token-threaded inner interpreter, cooperative multitasking, `DO...LOOP` / `+LOOP` / `FOR...NEXT` control structures, decompiler (`see`), and memory inspection (`dump`, `words`, `dict`).
+* **`ceforth.cpp` / `ceforth_sys.cpp`**: Portable C++ eForth engine featuring a 32-bit direct-threaded inner interpreter, cooperative multitasking, `DO...LOOP` / `FOR...NEXT` control structures, decompiler (`see`), and memory inspection (`dump`, `words`, `dict`).
 * **`ceforth_jni.cpp`**: Lightweight JNI bridge connecting the background `Eforth` VM thread to `MainActivity` and `Elogo`.
 * **`Elogo` / `Logo2` / `AndroidBlip`**: Dual-layer graphics canvas supporting both crisp native-resolution turtle vector graphics (`fd`, `rt`, `pc`, `tt`) and hardware-scaled scanline pixel blitting (`blit`) directly from Forth `pmem`.
 * **`Esystem`**: Manages local Forth script storage (`include`, `included`, `.dir`), device sensor polling (`sense`, `sensor`), and Java API dispatch (`java`).
@@ -97,12 +97,12 @@ create row W cells allot
 1. **Install & Launch:** Build the Android project in Android Studio (or install the APK via `adb install`) on any spare Android device.
 2. **Push Forth Scripts:** Transfer `.fs` scripts into the app's working directory:
    ```bash
-   adb push mandel.fs /sdcard/Download/
+   adb push ~/tests/mandel.fs /sdcard/Download/
    ```
 3. **Run Interactively:** Open the keForth console on the phone (or mirror it to your desktop via `scrcpy`), type `.dir` to verify your files, and run:
    ```forth
    include mandel.fs
-   mandel
+   reset
    ```
    Tap the floating action button to toggle the `Logo2` graphics overlay.
 
