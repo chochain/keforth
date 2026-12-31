@@ -6,10 +6,10 @@ Every year, hundreds of millions of perfectly functional Android smartphones are
 
 **keForth** gives these devices a second life. By embedding a lightweight, zero-compile C++ **eForth** virtual machine directly inside an Android app (`com.gnii.keforth`), keForth transforms spare Android hardware into an interactive, programmable workstation, sensor hub, and graphics terminal—with no cloud dependencies, no heavy SDK builds, and instant live iteration.
 
-
-|---|---|---|
-|<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png/>|<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip02.png/>|
-<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip04.png/>|
+<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png/>
+| | |
+|---|---|
+|<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip02.png/>|<img src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip04.png/>|
 
 ---
 
@@ -139,10 +139,6 @@ Though overtaken by Java. Kotlin was how this project started. Just setup Waydro
 ```
 <img src="https://github.com/chochain/keforth/blob/main/docs/img/android_eforth_01.png" width="800" />
 
-## License
-
-Open-source for education, experimentation, and keeping capable hardware out of landfills.
-
 ## TODO
 1. Review - Android
 <pre>
@@ -225,3 +221,8 @@ Open-source for education, experimentation, and keeping capable hardware out of 
     - Bliss OS ... 202506 pending next release
     - [kforth](https://github.com/dblsaiko/kforth), a more classic approach
     - [exercism - Community Solutions](https://exercism.org/tracks/kotlin/exercises/forth/solutions), over a hundred "new kids" tried this, though missing out big time without definding words
+
+## License
+
+Open-source for education, experimentation, and keeping capable hardware out of landfills.
+
