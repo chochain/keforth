@@ -42,7 +42,6 @@ create pal ITER 1+ cells allot         \ palette lookup table
 
 \ Stack-only escape iteration: zero VALUE reads/writes in hot loop!
 : iter ( -- n )
-\  in-bulb? if ITER exit then
   0 0                                  ( zx zy )
   ITER 0 do
     over dup F2I */                    ( zx zy x2 )
@@ -56,17 +55,16 @@ create pal ITER 1+ cells allot         \ palette lookup table
   loop
   2drop ITER ;
 
-create row W cells allot
-
 0 value dX  0 value minX                \ Re
 0 value dY  0 value minY                \ Im
 
 : one_row ( -- )
+  here >r                               \ save HERE as row buffer
   W 0 do
     i dX W */ minX - to cx
-    pal iter cells + @
-    row i cells + !
-  loop ;
+    pal iter cells + @ ,                \ calc color fetch from pal and store
+  loop
+  r> here - allot ;                     \ restore HERE pointer
 
 : mandel ( -- )
   s" logo cs" java
@@ -74,7 +72,7 @@ create row W cells allot
   H 0 do
     i dY H */ minY - to cy
     one_row
-    i row W blit
+    i here W blit
   loop
   clock + . ." msec." cr ;
 

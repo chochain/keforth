@@ -31,17 +31,16 @@ $1000000 constant F2I               \ 1.0 = $1000000 i.e. 8.24 fixed
     x2 y2 - cx +  to zx           \ zx = x^2 - y^2 + cx
   loop ;                          \ return ITER
 
-create row W cells allot
-
 0 value dX 0 value minX
 0 value dY 0 value minY
 
 : one_row ( -- )                  \ create one row of pixels
+  here >r                         \ on parameter memory
   W 0 do
     i dX W */ minX - to cx        \ cx in [-2.5, +1.0]
-    iter color                    \ calculate color
-    row i cells + !               \ store in buffer
-  loop ;
+    iter color ,                  \ calculate and store color
+  loop
+  r> here - allot ;               \ restore here pointer
 
 : mandel ( -- )
   s" logo cs" java
@@ -49,7 +48,7 @@ create row W cells allot
   H 0 do
     i dY H */ minY - to cy        \ cy in [-1.5, +1.5]
     one_row                       \ scan one row
-    i row W blit                  \ ( y addr len -- )
+    i here W blit                 \ ( y addr len -- )
   loop
   clock + . ." msec." cr ;
 
