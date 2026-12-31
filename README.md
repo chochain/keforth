@@ -1,4 +1,4 @@
-# keForth - eForth in Kotlin (and now Java)
+# keForth - Keystone bridging eForth and Smartphones
 
 **Android Phones become live-scriptable nodes, displays, and edge compute engines**
 
@@ -124,10 +124,10 @@ I sort of appointed myself to carry the eForth lineage from Bill Muench and Dr. 
 
 I thought Java has faded quietly into the sunset. But, on one occasion, I saw a statistics on mobile phone market shares where Andriod still owns ~70% and suddenly dawned on me that Java is still alive and kicking in billions of devices. For $20, I can get one that has 64GB memory, 8-cores CPU at 2.0GHz, hi-res display, multiple cameras, WiFi, Bluetooth, GPS, G-seensor.... and the battery to run for a full day. My my my!
 
-Then I bumped into Kotlin. So, here we are!
+Then I bumped into Kotlin and that was how this project started, hence keForth. Overtaken by Java mostly because of JNI, so the K turns into Keystone and here we are.
 
 ### Kotlin-based eForth on Linux et al.
-Though overtaken by Java. Kotlin was how this project started. Just setup Waydroid, the container-based Android emulator, with Termnux. I'm sure there are other ways but, for a newbie Android app person, it gets me a comfortable place started with.
+Just setup Waydroid, the container-based Android emulator, with Termnux. I'm sure there are other ways but, for a newbie Android app person, it gets me a comfortable place started with.
 
 ```Bash
     # install kotlinc (either via snap or apt install)
