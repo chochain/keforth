@@ -6,10 +6,10 @@ Every year, hundreds of millions of perfectly functional Android smartphones are
 
 **keForth** gives these devices a second life. By embedding a lightweight, zero-compile C++ **eForth** virtual machine directly inside an Android app (`com.gnii.keforth`), keForth transforms spare Android hardware into an interactive, programmable workstation, sensor hub, and graphics terminal—with no cloud dependencies, no heavy SDK builds, and instant live iteration.
 
-<img alt="logo" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png/>
+<img alt="logo" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_logo_01.png" width="1000"/>
 | | |
 |---|---|
-|<img alt="mandel2" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip02.png"/>|<img alt="mandel4" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip04.png"/>|
+|<img alt="mandel2" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip02.png" width="512"/>|<img alt="mandel4" src="https://github.com/chochain/keforth/blob/main/docs/img/keforth_mandel_snip04.png" width="512"/>|
 
 ---
 
